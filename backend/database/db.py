@@ -1,6 +1,8 @@
 import os
+import time
 import sqlite3
 import json
+import tempfile
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -8,17 +10,18 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parent.parent / '.env')
 
 DB_TYPE = "sqlite"
+_pg_cooldown_until = 0.0
 
 def get_db_connection():
     """
     Returns a database connection. Connects to PostgreSQL/Supabase if configured,
-    or smoothly defaults to SQLite for local operations.
+    or smoothly defaults to SQLite (using system temp dir on read-only serverless FS).
     """
-    global DB_TYPE
+    global DB_TYPE, _pg_cooldown_until
     
     # Try PostgreSQL / Supabase if psycopg2 is installed and DB_TYPE is postgres
     db_type_env = os.getenv("DB_TYPE", "sqlite").lower()
-    if db_type_env in ("postgres", "postgresql"):
+    if db_type_env in ("postgres", "postgresql") and time.time() >= _pg_cooldown_until:
         try:
             import psycopg2
             import psycopg2.extras
@@ -26,7 +29,7 @@ def get_db_connection():
             if db_url and "your_database_password" not in db_url:
                 if "sslmode=" not in db_url and "localhost" not in db_url and "127.0.0.1" not in db_url:
                     db_url += ("&" if "?" in db_url else "?") + "sslmode=require"
-                conn = psycopg2.connect(db_url, connect_timeout=10)
+                conn = psycopg2.connect(db_url, connect_timeout=4)
                 DB_TYPE = "postgres"
                 return conn
             else:
@@ -43,18 +46,27 @@ def get_db_connection():
                     password=password,
                     dbname=database,
                     sslmode=sslmode,
-                    connect_timeout=10
+                    connect_timeout=4
                 )
                 DB_TYPE = "postgres"
                 return conn
         except Exception as e:
+            _pg_cooldown_until = time.time() + 15.0
             print(f"⚠️ [Supabase/PostgreSQL Connection Notice] Falling back to SQLite: {e}")
 
-    # Default Portable SQLite Engine
+    # Default Portable SQLite Engine (uses system temp dir on read-only serverless filesystems like Vercel)
     DB_TYPE = "sqlite"
     db_dir = Path(__file__).resolve().parent
-    db_dir.mkdir(exist_ok=True)
-    sqlite_file = db_dir / "srinivasa.db"
+    sqlite_file = Path(tempfile.gettempdir()) / "srinivasa.db"
+    is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+    if not is_serverless:
+        try:
+            db_dir.mkdir(exist_ok=True)
+            if os.access(db_dir, os.W_OK):
+                sqlite_file = db_dir / "srinivasa.db"
+        except Exception:
+            pass
+
     conn = sqlite3.connect(str(sqlite_file), timeout=10)
     conn.row_factory = sqlite3.Row
     return conn
@@ -323,23 +335,40 @@ def init_db():
     try:
         if DB_TYPE == "postgres":
             cursor = conn.cursor()
-            pg_schema = EMBEDDED_SCHEMA.replace("INSERT OR IGNORE INTO", "INSERT INTO").replace("JSON", "JSONB")
-            pg_statements = [s.strip() for s in pg_schema.split(";") if s.strip()]
-            for stmt in pg_statements:
-                if stmt.startswith("INSERT INTO"):
-                    stmt += " ON CONFLICT DO NOTHING"
-                try:
-                    cursor.execute(stmt)
-                    conn.commit()
-                except Exception as stmt_err:
-                    conn.rollback()
-                    print(f"⚠️ Postgres statement notice: {stmt_err}")
-            for mig in POSTGRES_MIGRATIONS:
-                try:
-                    cursor.execute(mig)
-                    conn.commit()
-                except Exception:
-                    conn.rollback()
+            # Fast-path check for Vercel cold starts: skip heavy DDL if unified schema already exists
+            already_ready = False
+            try:
+                cursor.execute("""
+                    SELECT
+                      (SELECT COUNT(*) FROM information_schema.tables
+                       WHERE table_schema = 'public' AND table_name IN ('users', 'orders', 'order_items', 'products', 'coupons', 'store_state')) AS tbl_cnt,
+                      (SELECT COUNT(*) FROM information_schema.columns
+                       WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'order_number') AS has_ord_num
+                """)
+                row = cursor.fetchone()
+                if row and row[0] >= 6 and row[1] >= 1:
+                    already_ready = True
+            except Exception:
+                conn.rollback()
+
+            if not already_ready:
+                pg_schema = EMBEDDED_SCHEMA.replace("INSERT OR IGNORE INTO", "INSERT INTO").replace("JSON", "JSONB")
+                pg_statements = [s.strip() for s in pg_schema.split(";") if s.strip()]
+                for stmt in pg_statements:
+                    if stmt.startswith("INSERT INTO"):
+                        stmt += " ON CONFLICT DO NOTHING"
+                    try:
+                        cursor.execute(stmt)
+                        conn.commit()
+                    except Exception as stmt_err:
+                        conn.rollback()
+                        print(f"⚠️ Postgres statement notice: {stmt_err}")
+                for mig in POSTGRES_MIGRATIONS:
+                    try:
+                        cursor.execute(mig)
+                        conn.commit()
+                    except Exception:
+                        conn.rollback()
             cursor.close()
         else:
             cursor = conn.cursor()

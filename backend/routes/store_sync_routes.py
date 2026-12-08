@@ -80,13 +80,12 @@ def _load_initial_state():
         except Exception as pg_err:
             logger.info(f"Supabase PostgreSQL state load notice: {pg_err}")
 
-        # 2. Local JSON file fallback
+        # 2. Local JSON file fallback (never blocks cold start with per-key DB writes)
         if STATE_FILE.is_file():
             try:
                 with open(STATE_FILE, "r", encoding="utf-8") as f:
                     _state = json.load(f)
                 _version = int(STATE_FILE.stat().st_mtime * 1000)
-                _save_state_to_disk(sync_pg_keys=list(_state.keys()))
                 logger.info(f"Loaded store state from {STATE_FILE} (version: {_version})")
                 return
             except Exception as e:
@@ -97,7 +96,6 @@ def _load_initial_state():
                 with open(DEFAULT_STATE_FILE, "r", encoding="utf-8") as f:
                     _state = json.load(f)
                 _version = int(time.time() * 1000)
-                _save_state_to_disk(sync_pg_keys=list(_state.keys()))
                 logger.info(f"Initialized store state from {DEFAULT_STATE_FILE}")
                 return
             except Exception as e:
