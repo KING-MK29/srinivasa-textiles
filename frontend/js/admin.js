@@ -757,25 +757,41 @@ class AdminController {
       if (!compressedDataUrl) continue;
 
       let finalUrl = compressedDataUrl;
+      let uploadedRemote = false;
 
-      // 2. Direct Backend Upload to save clean static image file in frontend/uploads/
-      try {
-        const apiBase = (window.store && typeof window.store.getApiBase === "function")
-          ? window.store.getApiBase()
-          : "/api";
-        const res = await fetch(`${apiBase}/upload`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ image: compressedDataUrl, filename: file.name })
-        });
-        if (res.ok) {
-          const json = await res.json();
-          if (json && json.success && json.url) {
-            finalUrl = json.url;
+      // 2. Try Supabase Storage bucket (best for production GitHub Pages + Vercel)
+      if (window.supabaseService && typeof window.supabaseService.uploadProductImage === "function" && window.supabaseService.isConfigured()) {
+        try {
+          const cloudUrl = await window.supabaseService.uploadProductImage(compressedDataUrl, file.name);
+          if (cloudUrl) {
+            finalUrl = cloudUrl;
+            uploadedRemote = true;
           }
+        } catch (supaErr) {
+          console.warn("[MediaUpload] Supabase storage fallback:", supaErr);
         }
-      } catch (err) {
-        console.warn("[MediaUpload] Server upload fallback to compressed DataURL:", err);
+      }
+
+      // 3. Direct Backend Upload fallback to save clean static image file locally
+      if (!uploadedRemote) {
+        try {
+          const apiBase = (window.store && typeof window.store.getApiBase === "function")
+            ? window.store.getApiBase()
+            : "/api";
+          const res = await fetch(`${apiBase}/upload`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ image: compressedDataUrl, filename: file.name })
+          });
+          if (res.ok) {
+            const json = await res.json();
+            if (json && json.success && json.url) {
+              finalUrl = json.url;
+            }
+          }
+        } catch (err) {
+          console.warn("[MediaUpload] Server upload fallback to compressed DataURL:", err);
+        }
       }
 
       this.uploadedImages.push(finalUrl);

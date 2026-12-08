@@ -22,15 +22,15 @@ def get_kpis():
     # Net Sales & Orders Count
     sales_data = query_db(
         """SELECT 
-            COALESCE(SUM(total_amount), 0) as net_sales,
+            COALESCE(SUM(COALESCE(total_amount, amount, 0)), 0) as net_sales,
             COUNT(*) as total_orders
-           FROM orders WHERE payment_status != 'Refunded'""",
+           FROM orders WHERE COALESCE(payment_status, 'pending') != 'Refunded'""",
         one=True
     )
     
     # Active / Pending Orders
     pending_data = query_db(
-        "SELECT COUNT(*) as active_orders FROM orders WHERE order_status IN ('Pending Dispatch', 'Packed', 'Dispatched')",
+        "SELECT COUNT(*) as active_orders FROM orders WHERE COALESCE(order_status, fulfillment_status, 'Pending Dispatch') IN ('Pending Dispatch', 'Packed', 'Dispatched')",
         one=True
     )
 

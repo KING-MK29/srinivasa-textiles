@@ -31,8 +31,8 @@ def create_order():
     if not items or not customer:
         return jsonify({"success": False, "error": "Order items and customer details are required"}), 400
 
-    order_id = data.get("orderId") or data.get("id") or f"ST-ORD-2026-{str(uuid.uuid4())[:6].upper()}"
-    order_number = data.get("orderNumber") or order_id
+    order_number = data.get("orderNumber") or data.get("orderId") or data.get("id") or f"ST-ORD-2026-{str(uuid.uuid4())[:6].upper()}"
+    order_id = str(uuid.uuid4())
 
     # Server-side authoritative price verification to prevent price tampering
     calculated_subtotal = 0.0
@@ -56,6 +56,7 @@ def create_order():
         verified_items.append({
             "prod_id": prod_id,
             "prod_name": prod_name,
+            "name": prod_name,
             "price": unit_price,
             "qty": qty,
             "color": item.get("color") or item.get("selectedColor"),
@@ -69,7 +70,7 @@ def create_order():
     coupon_code = (data.get("couponCode") or data.get("coupon") or "").strip().upper()
     discount = 0.0
     if coupon_code:
-        coupon = query_db("SELECT * FROM coupons WHERE code = %s AND is_active = 1", (coupon_code,), one=True)
+        coupon = query_db("SELECT * FROM coupons WHERE code = %s AND CAST(is_active AS INTEGER) = 1", (coupon_code,), one=True)
         if coupon and subtotal >= float(coupon.get("min_order_value", 0)):
             disc_percent = float(coupon["discount_percent"])
             calc_disc = (subtotal * disc_percent) / 100.0
@@ -88,7 +89,9 @@ def create_order():
 
     payment_method = data.get("paymentMethod", "COD")
     payment_status = data.get("paymentStatus") or ("Paid" if ("COD" not in payment_method.upper()) else "Pending COD Collection")
+    norm_status = "paid" if str(payment_status).lower() in ("paid", "verified") else "pending"
     tracking_number = data.get("trackingNumber") or f"BD-{str(uuid.uuid4())[:9].upper()}"
+    utr_ref = data.get("utrNumber") or data.get("upi_ref_no") or ""
 
     # Extract customer fields
     cust_name = customer.get("name", "Valued Customer")
@@ -99,19 +102,22 @@ def create_order():
     cust_state = customer.get("state", "Tamil Nadu")
     cust_pincode = customer.get("pincode", "600001")
 
-    # Insert master order
+    # Insert master order populating both backend and Supabase Realtime schema columns
     execute_db(
         """INSERT INTO orders (
-            id, order_number, customer_name, customer_email, customer_phone,
-            shipping_address, city, state, pincode, subtotal, discount, tax,
-            shipping_fee, total_amount, currency, payment_method, payment_status,
-            order_status, tracking_number
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'Pending Dispatch', %s)""",
+            id, order_id, order_number, customer_name, customer_email, email,
+            customer_phone, mobile_number, shipping_address, city, state, pincode,
+            subtotal, discount, tax, shipping_fee, amount, total_amount, currency,
+            payment_method, status, payment_status, utr_number, upi_ref_no,
+            order_status, fulfillment_status, tracking_number, courier, shipping_carrier,
+            cart_items
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'Pending Dispatch', 'Pending Dispatch', %s, 'BlueDart Express', 'BlueDart Express', %s)""",
         (
-            order_id, order_number, cust_name, cust_email, cust_phone,
-            cust_addr, cust_city, cust_state, cust_pincode,
-            subtotal, discount, tax, shipping_fee, total_amount,
-            data.get("currency", "INR"), payment_method, payment_status, tracking_number
+            order_id, order_number, order_number, cust_name, cust_email, cust_email,
+            cust_phone, cust_phone, cust_addr, cust_city, cust_state, cust_pincode,
+            subtotal, discount, tax, shipping_fee, total_amount, total_amount,
+            data.get("currency", "INR"), payment_method, norm_status, payment_status,
+            utr_ref, utr_ref, tracking_number, json.dumps(verified_items)
         )
     )
 
@@ -124,12 +130,15 @@ def create_order():
         qty = item["qty"]
         item_total = item["item_total"]
 
-        execute_db(
-            """INSERT INTO order_items (
-                id, order_id, product_id, product_name, price, quantity, color, blouse_option, total_price
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-            (item_id, order_id, prod_id, prod_name, price, qty, item["color"], item["blouse"], item_total)
-        )
+        try:
+            execute_db(
+                """INSERT INTO order_items (
+                    id, order_id, product_id, product_name, price, quantity, color, blouse_option, total_price
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (item_id, order_id, prod_id or "CUSTOM", prod_name, price, qty, item["color"], item["blouse"], item_total)
+            )
+        except Exception as item_err:
+            logger.warning(f"order_items insert notice: {item_err}")
 
         # Decrement product stock safely
         if prod_id:
@@ -141,7 +150,8 @@ def create_order():
         "success": True,
         "message": "Order placed successfully!",
         "order": {
-            "id": order_id,
+            "id": order_number,
+            "dbId": order_id,
             "orderNumber": order_number,
             "totalAmount": total_amount,
             "tax": tax,
@@ -161,41 +171,69 @@ def get_orders():
     orders = []
 
     for o in raw_orders:
-        items = query_db("SELECT * FROM order_items WHERE order_id = %s", (o["id"],))
+        raw_id = str(o["id"])
+        order_num = o.get("order_number") or o.get("order_id") or raw_id
+        items = query_db("SELECT * FROM order_items WHERE CAST(order_id AS TEXT) = %s OR CAST(order_id AS TEXT) = %s", (raw_id, order_num))
+
+        formatted_items = [
+            {
+                "productId": it.get("product_id"),
+                "productName": it.get("product_name"),
+                "price": float(it.get("price") or 0),
+                "quantity": int(it.get("quantity") or 1),
+                "color": it.get("color"),
+                "blouseOption": it.get("blouse_option"),
+                "totalPrice": float(it.get("total_price") or 0)
+            }
+            for it in items
+        ]
+
+        # Fallback to JSON cart_items if order came directly from browser Supabase Realtime
+        if not formatted_items and o.get("cart_items"):
+            try:
+                ci_list = json.loads(o["cart_items"]) if isinstance(o["cart_items"], str) else o["cart_items"]
+                if isinstance(ci_list, list):
+                    for it in ci_list:
+                        qty = int(it.get("qty") or it.get("quantity") or 1)
+                        price = float(it.get("price") or 0)
+                        formatted_items.append({
+                            "productId": it.get("prod_id") or it.get("productId") or "",
+                            "productName": it.get("prod_name") or it.get("name") or it.get("title") or "Silk Textile",
+                            "price": price,
+                            "quantity": qty,
+                            "color": it.get("color"),
+                            "blouseOption": it.get("blouse") or it.get("size") or "Standard",
+                            "totalPrice": float(it.get("item_total") or (price * qty))
+                        })
+            except Exception:
+                pass
+
+        total_amt = float(o.get("total_amount") if o.get("total_amount") is not None else (o.get("amount") or 0))
+        sub_amt = float(o.get("subtotal") if o.get("subtotal") is not None else total_amt)
+
         orders.append({
-            "id": o["id"],
-            "orderNumber": o["order_number"],
-            "customerName": o["customer_name"],
-            "customerEmail": o["customer_email"],
-            "customerPhone": o["customer_phone"],
-            "shippingAddress": o["shipping_address"],
-            "city": o["city"],
-            "state": o["state"],
-            "pincode": o["pincode"],
-            "subtotal": float(o["subtotal"]),
-            "discount": float(o["discount"]),
-            "tax": float(o["tax"]),
-            "shippingFee": float(o["shipping_fee"]),
-            "totalAmount": float(o["total_amount"]),
-            "currency": o["currency"],
-            "paymentMethod": o["payment_method"],
-            "paymentStatus": o["payment_status"],
-            "orderStatus": o["order_status"],
-            "trackingNumber": o["tracking_number"],
-            "shippingCarrier": o["shipping_carrier"],
-            "createdAt": o["created_at"],
-            "items": [
-                {
-                    "productId": it["product_id"],
-                    "productName": it["product_name"],
-                    "price": float(it["price"]),
-                    "quantity": it["quantity"],
-                    "color": it["color"],
-                    "blouseOption": it["blouse_option"],
-                    "totalPrice": float(it["total_price"])
-                }
-                for it in items
-            ]
+            "id": raw_id,
+            "orderNumber": order_num,
+            "customerName": o.get("customer_name") or "Valued Patron",
+            "customerEmail": o.get("customer_email") or o.get("email") or "",
+            "customerPhone": o.get("customer_phone") or o.get("mobile_number") or "",
+            "shippingAddress": o.get("shipping_address") or "",
+            "city": o.get("city") or "",
+            "state": o.get("state") or "",
+            "pincode": o.get("pincode") or "",
+            "subtotal": sub_amt,
+            "discount": float(o.get("discount") or 0),
+            "tax": float(o.get("tax") or 0),
+            "shippingFee": float(o.get("shipping_fee") or 0),
+            "totalAmount": total_amt,
+            "currency": o.get("currency") or "INR",
+            "paymentMethod": o.get("payment_method") or "UPI",
+            "paymentStatus": o.get("payment_status") or o.get("status") or "pending",
+            "orderStatus": o.get("order_status") or o.get("fulfillment_status") or "Pending Dispatch",
+            "trackingNumber": o.get("tracking_number") or "",
+            "shippingCarrier": o.get("shipping_carrier") or o.get("courier") or "BlueDart Express",
+            "createdAt": o.get("created_at"),
+            "items": formatted_items
         })
 
     return jsonify({"success": True, "count": len(orders), "orders": orders})
@@ -212,7 +250,10 @@ def update_order_status(order_id):
     if not status:
         return jsonify({"success": False, "error": "Status is required"}), 400
 
-    execute_db("UPDATE orders SET order_status = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s OR order_number = %s", (status, order_id, order_id))
+    execute_db(
+        "UPDATE orders SET order_status = %s, fulfillment_status = %s, updated_at = CURRENT_TIMESTAMP WHERE CAST(id AS TEXT) = %s OR order_number = %s OR order_id = %s",
+        (status, status, order_id, order_id, order_id)
+    )
     logger.info(f"Order {order_id} status updated to {status}")
     return jsonify({"success": True, "message": f"Order status updated to {status}"})
 
@@ -225,10 +266,11 @@ def update_order_payment_status(order_id):
     data = request.get_json() or {}
     payment_status = data.get("paymentStatus") or data.get("status") or "paid"
     utr_number = data.get("utrNumber") or data.get("upiRef") or data.get("transactionId") or ""
+    norm_status = "paid" if str(payment_status).lower() in ("paid", "verified") else str(payment_status).lower()
 
     execute_db(
-        "UPDATE orders SET payment_status = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s OR order_number = %s",
-        (payment_status, order_id, order_id)
+        "UPDATE orders SET payment_status = %s, status = %s, utr_number = CASE WHEN %s != '' THEN %s ELSE utr_number END, upi_ref_no = CASE WHEN %s != '' THEN %s ELSE upi_ref_no END, updated_at = CURRENT_TIMESTAMP WHERE CAST(id AS TEXT) = %s OR order_number = %s OR order_id = %s",
+        (payment_status, norm_status, utr_number, utr_number, utr_number, utr_number, order_id, order_id, order_id)
     )
     logger.info(f"Payment status for order {order_id} updated to {payment_status} | UTR: {utr_number}")
     return jsonify({
@@ -262,8 +304,8 @@ def payment_gateway_webhook():
         return jsonify({"success": False, "error": "order_id is required"}), 400
 
     execute_db(
-        "UPDATE orders SET payment_status = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s OR order_number = %s",
-        (status, order_id, order_id)
+        "UPDATE orders SET payment_status = %s, status = %s, utr_number = %s, upi_ref_no = %s, updated_at = CURRENT_TIMESTAMP WHERE CAST(id AS TEXT) = %s OR order_number = %s OR order_id = %s",
+        (status, status, utr_number, utr_number, order_id, order_id, order_id)
     )
     logger.info(f"⚡ [Gateway Webhook] Inbound Payment Received for Order {order_id} | Status: {status} | UTR: {utr_number}")
 
@@ -281,8 +323,8 @@ def track_order(lookup):
     Public lookup by tracking number or order number.
     """
     order = query_db(
-        "SELECT * FROM orders WHERE tracking_number = %s OR order_number = %s OR id = %s",
-        (lookup, lookup, lookup),
+        "SELECT * FROM orders WHERE tracking_number = %s OR order_number = %s OR order_id = %s OR CAST(id AS TEXT) = %s",
+        (lookup, lookup, lookup, lookup),
         one=True
     )
     if not order:
@@ -291,12 +333,12 @@ def track_order(lookup):
     return jsonify({
         "success": True,
         "tracking": {
-            "orderNumber": order["order_number"],
-            "status": order["order_status"],
-            "trackingNumber": order["tracking_number"],
-            "carrier": order["shipping_carrier"],
-            "customerCity": order["city"],
-            "createdAt": order["created_at"]
+            "orderNumber": order.get("order_number") or order.get("order_id") or str(order["id"]),
+            "status": order.get("order_status") or order.get("fulfillment_status") or "Pending Dispatch",
+            "trackingNumber": order.get("tracking_number"),
+            "carrier": order.get("shipping_carrier") or order.get("courier") or "BlueDart Express",
+            "customerCity": order.get("city") or "",
+            "createdAt": order.get("created_at")
         }
     })
 

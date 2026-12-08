@@ -1827,8 +1827,8 @@ class TextileStore {
     };
     this.subscribers.unshift(subscriber);
     this.save(STORE_KEYS.SUBSCRIBERS, this.subscribers);
-    if (typeof window !== "undefined" && window.supabaseService && email) {
-      window.supabaseService.saveSubscriber(email);
+    if (typeof window !== "undefined" && window.supabaseService && (email || phone)) {
+      window.supabaseService.saveSubscriber(subscriber);
     }
     window.dispatchEvent(new CustomEvent("subscribersUpdated"));
     return subscriber;

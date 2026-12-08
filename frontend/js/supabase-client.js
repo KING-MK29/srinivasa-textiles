@@ -17,9 +17,23 @@ class SupabaseService {
       config.SUPABASE_URL &&
       config.SUPABASE_ANON_KEY &&
       !config.SUPABASE_URL.includes("your-project-ref") &&
+      !config.SUPABASE_ANON_KEY.includes("PASTE_YOUR_") &&
+      !config.SUPABASE_ANON_KEY.includes("your_") &&
       typeof window.supabase !== "undefined"
     ) {
       try {
+        // Validate JWT project ref matches SUPABASE_URL to avoid silent 401 errors
+        if (config.SUPABASE_ANON_KEY.startsWith("eyJ")) {
+          const parts = config.SUPABASE_ANON_KEY.split(".");
+          if (parts.length === 3) {
+            const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+            const urlMatch = config.SUPABASE_URL.match(/^https?:\/\/([a-z0-9-]+)\.supabase\.co/i);
+            if (urlMatch && payload.ref && payload.ref !== urlMatch[1]) {
+              console.warn(`⚠️ [Srinivasa Cloud] SUPABASE_ANON_KEY belongs to project "${payload.ref}", not "${urlMatch[1]}". Update js/supabase-config.js with the key for "${urlMatch[1]}".`);
+              return;
+            }
+          }
+        }
         this.client = window.supabase.createClient(config.SUPABASE_URL, config.SUPABASE_ANON_KEY);
         this.initialized = true;
         console.info("⚡ [Srinivasa Cloud] Supabase Database Connected Successfully to " + config.SUPABASE_URL);
@@ -118,8 +132,10 @@ class SupabaseService {
       const dbProduct = {
         id: product.id,
         name: product.title || product.name || "Handcrafted Heritage Textile",
+        subtitle: product.subtitle || `${product.fabric || "Pure Silk"} Handloom Creation`,
         department: product.department || "Women's Collection",
         category: product.category || product.subCategory || "Silk Sarees",
+        age_group: product.ageGroup || "Adults",
         fabric: product.fabric || "Kanchipuram Silk",
         price: priceVal,
         original_price: mrpVal,
@@ -131,8 +147,11 @@ class SupabaseService {
         zari: product.zariType || product.zari || "Pure Gold Zari",
         occasion: product.occasion || "Wedding & Muhurtham",
         origin: product.origin || "Kanchipuram, Tamil Nadu",
-        silk_mark: product.silkMarkCertified ?? true,
-        handloom_mark: product.handloomMarkCertified ?? true,
+        silk_mark: Boolean(product.silkMarkCertified ?? product.silkMark ?? true),
+        handloom_mark: Boolean(product.handloomMarkCertified ?? product.handloomMark ?? true),
+        is_featured: Boolean(product.isFeatured ?? false),
+        rating: Number(product.rating || 4.9),
+        reviews_count: Number(product.reviewsCount || product.reviewCount || 1),
         hsn_code: product.hsnCode || "50072010",
         description: product.description || `Newly added ${product.title || product.name} for ${product.department || "Family"} handcrafted by Srinivasa Textiles master artisans.`
       };
@@ -204,8 +223,8 @@ class SupabaseService {
       if (!data || data.length === 0) return null;
 
       return data.map(row => ({
-        orderId: row.order_id || row.id || row.orderId,
-        id: row.id || row.order_id,
+        orderId: row.order_id || row.order_number || row.id || row.orderId,
+        id: row.id || row.order_id || row.order_number,
         date: row.date || (row.created_at ? row.created_at.replace("T", " ").slice(0, 16) : new Date().toISOString().slice(0, 16)),
         customer: row.customer || {
           name: row.customer_name || row.customer?.name || "Valued Customer",
@@ -225,8 +244,8 @@ class SupabaseService {
         status: row.status || (row.payment_status === "paid" ? "paid" : "pending"),
         paymentStatus: row.payment_status || row.paymentStatus || "pending",
         payment_status: row.payment_status || row.paymentStatus || "pending",
-        fulfillmentStatus: row.fulfillment_status || row.fulfillmentStatus || "Pending Dispatch",
-        courier: row.courier || "BlueDart Express",
+        fulfillmentStatus: row.fulfillment_status || row.order_status || row.fulfillmentStatus || "Pending Dispatch",
+        courier: row.courier || row.shipping_carrier || "BlueDart Express",
         trackingNumber: row.tracking_number || row.trackingNumber || ("TRK" + Math.floor(10000000 + Math.random() * 90000000)),
         notes: row.notes || ""
       }));
@@ -251,21 +270,35 @@ class SupabaseService {
 
     const dbPayload = {
       order_id: orderId,
+      order_number: orderId,
       customer_name: customerName,
+      customer_email: email,
+      email: email,
+      customer_phone: mobileNumber,
       mobile_number: mobileNumber,
       shipping_address: shippingAddress,
-      email: email,
+      city: orderData.city || orderData.customer?.city || "Chennai",
+      state: orderData.state || orderData.customer?.state || "Tamil Nadu",
+      pincode: orderData.pincode || orderData.customer?.pincode || "600001",
+      subtotal: Number(orderData.subtotalINR ?? orderData.subtotal ?? totalAmount),
+      discount: Number(orderData.discountINR ?? orderData.discount ?? 0),
+      tax: Number(orderData.gstINR ?? orderData.tax ?? 0),
+      shipping_fee: Number(orderData.shippingINR ?? orderData.shippingFee ?? 0),
       amount: totalAmount,
       total_amount: totalAmount,
-      payment_method: "UPI",
-      status: "pending",
-      payment_status: "pending",
-      utr_number: "",
-      upi_ref_no: "",
+      currency: orderData.currency || "INR",
+      payment_method: orderData.paymentMethod || orderData.payment_method || "UPI",
+      status: orderData.status || "pending",
+      payment_status: orderData.payment_status || orderData.paymentStatus || "pending",
+      utr_number: orderData.utr_number || orderData.utrNumber || "",
+      upi_ref_no: orderData.upi_ref_no || orderData.utr_number || "",
       cart_items: cartItems,
-      fulfillment_status: "Pending Dispatch",
-      courier: "BlueDart Express",
-      tracking_number: "TRK" + Math.floor(10000000 + Math.random() * 90000000)
+      order_status: orderData.fulfillmentStatus || "Pending Dispatch",
+      fulfillment_status: orderData.fulfillmentStatus || "Pending Dispatch",
+      courier: orderData.courier || "BlueDart Express",
+      shipping_carrier: orderData.courier || "BlueDart Express",
+      tracking_number: orderData.trackingNumber || ("TRK" + Math.floor(10000000 + Math.random() * 90000000)),
+      notes: orderData.notes || ""
     };
 
     if (!this.isConfigured()) {
@@ -379,15 +412,22 @@ class SupabaseService {
   }
 
   async saveOrder(order) {
-    return this.createPendingOrder(order);
+    const payStat = order.paymentStatus || order.payment_status || "Paid";
+    const normStatus = payStat.toLowerCase().includes("paid") || payStat.toLowerCase().includes("verified") ? "paid" : "pending";
+    return this.createPendingOrder({
+      ...order,
+      status: order.status || normStatus,
+      payment_status: payStat
+    });
   }
 
   async updatePaymentStatus(orderId, newPaymentStatus) {
     if (!this.isConfigured()) return null;
     try {
+      const normStatus = String(newPaymentStatus).toLowerCase().includes("verified") || String(newPaymentStatus).toLowerCase().includes("paid") ? "paid" : String(newPaymentStatus).toLowerCase();
       const { data, error } = await this.client
         .from("orders")
-        .update({ payment_status: newPaymentStatus, status: newPaymentStatus })
+        .update({ payment_status: newPaymentStatus, status: normStatus })
         .eq("order_id", orderId);
       if (error) throw error;
       return data;
@@ -402,7 +442,7 @@ class SupabaseService {
     try {
       const { data, error } = await this.client
         .from("orders")
-        .update({ fulfillment_status: newStatus })
+        .update({ fulfillment_status: newStatus, order_status: newStatus })
         .eq("order_id", orderId);
       if (error) throw error;
       return data;
@@ -422,10 +462,15 @@ class SupabaseService {
       if (error) throw error;
       return data.map(f => ({
         id: f.id,
-        name: f.customer_name,
-        location: f.customer_location || "Chennai, Tamil Nadu",
-        rating: f.rating || 5,
-        comment: f.comment,
+        author: f.author || f.customer_name || "Patron Customer",
+        name: f.author || f.customer_name || "Patron Customer",
+        location: f.location || f.customer_location || "Chennai, Tamil Nadu",
+        rating: Number(f.rating || 5),
+        softnessScore: f.softness_score || "10/10 (Feather Soft)",
+        title: f.title || "Patron Review",
+        comment: f.comment || "",
+        dept: f.dept || "Handloom Silk",
+        verifiedBuyer: f.verified ?? true,
         verified: f.verified ?? true,
         date: f.created_at ? f.created_at.slice(0, 10) : new Date().toISOString().slice(0, 10)
       }));
@@ -438,15 +483,24 @@ class SupabaseService {
   async saveFeedback(feedback) {
     if (!this.isConfigured()) return null;
     try {
+      const fbId = feedback.id || `REV-${Date.now().toString().slice(-6)}`;
+      const softVal = typeof feedback.softnessScore === "number"
+        ? feedback.softnessScore
+        : parseInt(String(feedback.softnessScore || "10"), 10) || 10;
+
       const dbFeedback = {
-        customer_name: feedback.name || feedback.customer_name || "Patron",
-        customer_location: feedback.location || feedback.customer_location || "Chennai, Tamil Nadu",
+        id: fbId,
+        author: feedback.author || feedback.name || feedback.customer_name || "Patron Customer",
+        location: feedback.location || feedback.customer_location || "Chennai, Tamil Nadu",
         rating: Number(feedback.rating || 5),
+        softness_score: softVal,
+        title: feedback.title || (feedback.dept ? `${feedback.dept} Feedback` : "Patron Review"),
         comment: feedback.comment || feedback.message || "Exceptional silk quality",
-        verified: true
+        dept: feedback.dept || "Handloom Silk",
+        verified: feedback.verifiedBuyer ?? feedback.verified ?? true
       };
 
-      const { data, error } = await this.client.from("feedbacks").insert([dbFeedback]);
+      const { data, error } = await this.client.from("feedbacks").upsert([dbFeedback], { onConflict: "id" });
       if (error) throw error;
       return data;
     } catch (err) {
@@ -458,14 +512,55 @@ class SupabaseService {
   // ==========================================
   // SUBSCRIBERS SYNC
   // ==========================================
-  async saveSubscriber(email) {
+  async saveSubscriber(subOrEmail) {
     if (!this.isConfigured()) return null;
     try {
-      const { data, error } = await this.client.from("subscribers").upsert([{ email }]);
+      const isObj = subOrEmail && typeof subOrEmail === "object";
+      const subId = (isObj && subOrEmail.id) ? subOrEmail.id : `SUB-${Date.now().toString().slice(-6)}`;
+      const dbSubscriber = {
+        id: subId,
+        product_id: (isObj && subOrEmail.productId) ? String(subOrEmail.productId) : "GENERAL",
+        product_title: (isObj && subOrEmail.productTitle) ? String(subOrEmail.productTitle) : "Srinivasa Heritage Circle",
+        customer_name: (isObj && subOrEmail.customerName) ? String(subOrEmail.customerName) : "Valued Patron",
+        phone: (isObj && subOrEmail.phone) ? String(subOrEmail.phone) : "",
+        email: isObj ? (subOrEmail.email || "") : String(subOrEmail || ""),
+        size: (isObj && (subOrEmail.preferredColor || subOrEmail.size)) ? String(subOrEmail.preferredColor || subOrEmail.size) : "",
+        status: (isObj && subOrEmail.status) ? String(subOrEmail.status) : "Pending Alert"
+      };
+
+      const { data, error } = await this.client.from("subscribers").upsert([dbSubscriber], { onConflict: "id" });
       if (error) throw error;
       return data;
     } catch (err) {
       console.warn("Supabase saveSubscriber error:", err.message);
+      return null;
+    }
+  }
+
+  // ==========================================
+  // SUPABASE STORAGE IMAGE UPLOAD (product-images bucket)
+  // ==========================================
+  async uploadProductImage(dataUrlOrBlob, filename = "product.jpg") {
+    if (!this.isConfigured()) return null;
+    try {
+      let blob = dataUrlOrBlob;
+      if (typeof dataUrlOrBlob === "string" && dataUrlOrBlob.startsWith("data:")) {
+        const res = await fetch(dataUrlOrBlob);
+        blob = await res.blob();
+      }
+      const cleanName = String(filename || "product.jpg").replace(/[^a-zA-Z0-9._-]/g, "_");
+      const ext = cleanName.includes(".") ? cleanName.split(".").pop().toLowerCase() : "jpg";
+      const path = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+
+      const { error } = await this.client.storage
+        .from("product-images")
+        .upload(path, blob, { upsert: true, contentType: blob.type || "image/jpeg" });
+
+      if (error) throw error;
+      const { data: urlData } = this.client.storage.from("product-images").getPublicUrl(path);
+      return urlData && urlData.publicUrl ? urlData.publicUrl : null;
+    } catch (err) {
+      console.warn("Supabase Storage upload notice:", err.message);
       return null;
     }
   }

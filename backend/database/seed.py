@@ -1,4 +1,4 @@
-﻿import sys
+import sys
 import json
 import uuid
 from pathlib import Path
@@ -165,7 +165,7 @@ def seed_all():
                     p["id"], p["name"], p["department"], p["category"], p["fabric"], p["price"],
                     p["original_price"], p["stock"], p["image_url"], json.dumps(p["images"]),
                     json.dumps(p["colors"]), p["weave"], p["zari"], p["occasion"], p["origin"],
-                    p["silk_mark"], p["handloom_mark"], p["hsn_code"], p["description"], p["is_featured"]
+                    bool(p["silk_mark"]), bool(p["handloom_mark"]), p["hsn_code"], p["description"], bool(p["is_featured"])
                 )
             )
     print(f"📦 {len(SEED_PRODUCTS)} Products verified/seeded.")
@@ -184,18 +184,22 @@ def seed_all():
     existing_orders = query_db("SELECT COUNT(*) as count FROM orders", one=True)
     count = existing_orders["count"] if existing_orders else 0
     if count == 0:
-        order_id = "ORD-2026-8801"
+        order_id = str(uuid.uuid4())
+        order_num = "ST-8801"
         execute_db(
             """INSERT INTO orders (
-                id, order_number, customer_name, customer_email, customer_phone, 
-                shipping_address, city, state, pincode, subtotal, discount, tax, 
-                shipping_fee, total_amount, currency, payment_method, payment_status, 
-                order_status, tracking_number
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                id, order_id, order_number, customer_name, customer_email, email,
+                customer_phone, mobile_number, shipping_address, city, state, pincode,
+                subtotal, discount, tax, shipping_fee, amount, total_amount, currency,
+                payment_method, status, payment_status, order_status, fulfillment_status,
+                courier, shipping_carrier, tracking_number
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             (
-                order_id, "ST-8801", "Radha Subramanian", "radha.subramanian@gmail.com", "+91 98410 12345",
-                "Flat 4B, Temple View Apartments, Mylapore", "Chennai", "Tamil Nadu", "600004",
-                28500.00, 2850.00, 1282.50, 0.00, 26932.50, "INR", "UPI", "Paid", "Pending Dispatch", "BD-778899112"
+                order_id, order_num, order_num, "Radha Subramanian", "radha.subramanian@gmail.com", "radha.subramanian@gmail.com",
+                "+91 98410 12345", "+91 98410 12345", "Flat 4B, Temple View Apartments, Mylapore", "Chennai", "Tamil Nadu", "600004",
+                28500.00, 2850.00, 1282.50, 0.00, 26932.50, 26932.50, "INR",
+                "UPI", "paid", "Paid", "Pending Dispatch", "Pending Dispatch",
+                "BlueDart Express", "BlueDart Express", "BD-778899112"
             )
         )
         execute_db(
@@ -204,22 +208,29 @@ def seed_all():
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             ("item-1", order_id, "ST-KAN-001", "Kanchipuram Pure Zari Crimson Bridal Silk Saree", 28500.00, 1, "Crimson Red", "Custom Hand Aari Blouse", 28500.00)
         )
-        print("📑 Sample Order ORD-2026-8801 seeded.")
+        print("📑 Sample Order ST-8801 seeded.")
 
-    # 5. Seed Sample Reviews
+    # 5. Seed Sample Reviews & Feedbacks
     existing_reviews = query_db("SELECT COUNT(*) as count FROM reviews", one=True)
     count_reviews = existing_reviews["count"] if existing_reviews else 0
     if count_reviews == 0:
-        execute_db(
-            """INSERT INTO reviews (id, product_id, author, location, rating, title, comment, dept, softness_score, verified)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-            ("rev-1", "ST-KAN-001", "Meenakshi Sundaram", "Chennai, TN", 5, "Exquisite Bridal Korvai Saree", "The zari luster and pure mulberry silk fall are truly royal. Delivered with authentic Silk Mark certification.", "Women", 10, 1)
-        )
-        execute_db(
-            """INSERT INTO reviews (id, product_id, author, location, rating, title, comment, dept, softness_score, verified)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-            ("rev-2", "ST-MEN-001", "Karthik Narayanan", "Bengaluru, KA", 5, "Magnificent Mulberry Silk Set", "Wore this for our family muhurtham. The comfort and pure silk sheen exceeded all expectations.", "Men", 9, 1)
-        )
+        for rid, pid, auth, loc, rat, title, comment, dept, soft in [
+            ("rev-1", "ST-KAN-001", "Meenakshi Sundaram", "Chennai, TN", 5, "Exquisite Bridal Korvai Saree", "The zari luster and pure mulberry silk fall are truly royal. Delivered with authentic Silk Mark certification.", "Women", 10),
+            ("rev-2", "ST-MEN-001", "Karthik Narayanan", "Bengaluru, KA", 5, "Magnificent Mulberry Silk Set", "Wore this for our family muhurtham. The comfort and pure silk sheen exceeded all expectations.", "Men", 9),
+        ]:
+            execute_db(
+                """INSERT INTO reviews (id, product_id, author, location, rating, title, comment, dept, softness_score, verified)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (rid, pid, auth, loc, rat, title, comment, dept, soft, True)
+            )
+            try:
+                execute_db(
+                    """INSERT INTO feedbacks (id, author, location, rating, softness_score, title, comment, dept, verified)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (rid, auth, loc, rat, soft, title, comment, dept, True)
+                )
+            except Exception:
+                pass
         print("⭐ Sample Reviews seeded.")
 
     print("✨ Database Seeding Complete!")

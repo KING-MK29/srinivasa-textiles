@@ -53,7 +53,7 @@ def validate_coupon():
     if not code:
         return jsonify({"success": False, "error": "Coupon code is required"}), 400
 
-    coupon = query_db("SELECT * FROM coupons WHERE code = %s AND is_active = 1", (code,), one=True)
+    coupon = query_db("SELECT * FROM coupons WHERE code = %s AND CAST(is_active AS INTEGER) = 1", (code,), one=True)
     if not coupon:
         return jsonify({"success": False, "error": "Invalid or expired promotional coupon code"}), 404
 
@@ -111,9 +111,12 @@ def create_coupon():
         return jsonify({"success": False, "error": f"Coupon {code} already exists"}), 409
 
     coupon_id = f"cp-{uuid.uuid4().hex[:8]}"
+    badge = data.get("badge", "Festive Discount")
+    title = data.get("title", f"{discount_percent}% Off Promo")
+    description = data.get("description", "")
     execute_db(
-        "INSERT INTO coupons (id, code, discount_percent, max_discount, min_order_value, is_active, valid_until) VALUES (%s, %s, %s, %s, %s, %s, %s)",
-        (coupon_id, code, discount_percent, max_discount, min_order_value, is_active, valid_until)
+        "INSERT INTO coupons (id, code, discount_percent, max_discount, min_order_value, is_active, valid_until, badge, title, description) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (coupon_id, code, discount_percent, max_discount, min_order_value, is_active, valid_until, badge, title, description)
     )
 
     return jsonify({"success": True, "message": f"Coupon {code} created successfully", "couponId": coupon_id}), 201
@@ -159,13 +162,18 @@ def delete_coupon(coupon_id):
 @utility_bp.route("/reviews", methods=["GET"])
 def get_reviews():
     """
-    Returns verified reviews.
+    Returns verified reviews (merges reviews & feedbacks tables cleanly).
     """
     product_id = request.args.get("productId")
     if product_id:
         reviews = query_db("SELECT * FROM reviews WHERE product_id = %s ORDER BY created_at DESC", (product_id,))
     else:
         reviews = query_db("SELECT * FROM reviews ORDER BY created_at DESC LIMIT 50")
+        if not reviews:
+            try:
+                reviews = query_db("SELECT * FROM feedbacks WHERE verified = true ORDER BY created_at DESC LIMIT 50")
+            except Exception:
+                pass
 
     return jsonify({"success": True, "count": len(reviews), "reviews": reviews})
 
@@ -174,10 +182,15 @@ def get_reviews():
 def add_subscriber():
     """
     Adds a new newsletter / restock subscriber with input validation.
+    Satisfies both backend and Supabase NOT NULL schema constraints cleanly.
     """
     data = request.get_json() or {}
     email = data.get("email", "").strip().lower()
     phone = data.get("phone", "").strip()
+    product_id = (data.get("productId") or data.get("product_id") or "GENERAL").strip()
+    product_title = (data.get("productTitle") or data.get("product_title") or "Srinivasa Heritage Circle").strip()
+    customer_name = (data.get("customerName") or data.get("customer_name") or "Valued Patron").strip()
+    size = (data.get("size") or "").strip()
 
     if not email or "@" not in email or "." not in email:
         return jsonify({"success": False, "error": "A valid email address is required"}), 400
@@ -185,7 +198,11 @@ def add_subscriber():
     existing = query_db("SELECT id FROM subscribers WHERE email = %s", (email,), one=True)
     if not existing:
         sub_id = str(uuid.uuid4())
-        execute_db("INSERT INTO subscribers (id, email, phone) VALUES (%s, %s, %s)", (sub_id, email, phone))
+        execute_db(
+            """INSERT INTO subscribers (id, email, phone, product_id, product_title, customer_name, size, status)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, 'Active')""",
+            (sub_id, email, phone, product_id, product_title, customer_name, size)
+        )
 
     return jsonify({"success": True, "message": "Successfully subscribed to Srinivasa Heritage Circle!"})
 
@@ -199,15 +216,45 @@ from werkzeug.utils import secure_filename
 UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / "frontend" / "uploads"
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif", "svg", "bmp", "avif"}
 
+def _try_supabase_storage_upload(safe_name: str, binary_data: bytes, ext: str):
+    """Uploads binary image to Supabase Storage bucket 'product-images' if configured."""
+    supa_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    supa_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_ANON_KEY") or ""
+    if not supa_url or not supa_key:
+        return None
+    try:
+        import urllib.request
+        mime_map = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp", "gif": "image/gif"}
+        content_type = mime_map.get(ext, "image/jpeg")
+        upload_url = f"{supa_url}/storage/v1/object/product-images/{safe_name}"
+        req = urllib.request.Request(
+            upload_url,
+            data=binary_data,
+            headers={
+                "Authorization": f"Bearer {supa_key}",
+                "apikey": supa_key,
+                "Content-Type": content_type,
+                "x-upsert": "true"
+            },
+            method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            if resp.status in (200, 201):
+                return f"{supa_url}/storage/v1/object/public/product-images/{safe_name}"
+    except Exception:
+        pass
+    return None
+
 @utility_bp.route("/upload", methods=["POST"])
 def upload_product_image():
     """
     Accepts multipart/form-data with 'file' or JSON with 'image' (base64 DataURL).
-    Saves image into frontend/uploads/ directory.
-    Returns JSON: { "success": True, "url": "uploads/prod_173158...jpg", "filename": "prod_..." }
+    Saves locally under frontend/uploads/ or uploads to Supabase Storage on read-only serverless (Vercel).
     """
     try:
-        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        binary_data = None
+        safe_name = None
+        ext = "jpg"
 
         # 1. Handle multipart form-data
         if "file" in request.files:
@@ -218,39 +265,50 @@ def upload_product_image():
                 if ext not in ALLOWED_EXTENSIONS:
                     ext = "jpg"
                 safe_name = f"prod_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.{ext}"
-                target_path = UPLOAD_DIR / safe_name
-                file.save(str(target_path))
-                return jsonify({
-                    "success": True,
-                    "url": f"uploads/{safe_name}",
-                    "filename": safe_name
-                })
+                binary_data = file.read()
 
         # 2. Handle JSON base64 data
-        json_data = request.get_json(silent=True) or {}
-        image_data = json_data.get("image") or json_data.get("dataUrl")
-        if image_data and isinstance(image_data, str):
-            match = re.match(r"^data:image/([a-zA-Z0-9\+\-]+);base64,(.+)$", image_data, re.DOTALL)
-            if match:
-                raw_ext = match.group(1).lower()
-                ext = "jpg" if raw_ext in ["jpeg", "jpg"] else ("png" if raw_ext == "png" else ("webp" if raw_ext == "webp" else "jpg"))
-                b64_str = match.group(2)
-            else:
-                ext = "jpg"
-                b64_str = image_data
+        if binary_data is None:
+            json_data = request.get_json(silent=True) or {}
+            image_data = json_data.get("image") or json_data.get("dataUrl")
+            if image_data and isinstance(image_data, str):
+                match = re.match(r"^data:image/([a-zA-Z0-9\+\-]+);base64,(.+)$", image_data, re.DOTALL)
+                if match:
+                    raw_ext = match.group(1).lower()
+                    ext = "jpg" if raw_ext in ["jpeg", "jpg"] else ("png" if raw_ext == "png" else ("webp" if raw_ext == "webp" else "jpg"))
+                    b64_str = match.group(2)
+                else:
+                    ext = "jpg"
+                    b64_str = image_data
 
-            binary_data = base64.b64decode(b64_str)
-            safe_name = f"prod_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.{ext}"
+                binary_data = base64.b64decode(b64_str)
+                safe_name = f"prod_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}.{ext}"
+
+        if binary_data is None or not safe_name:
+            return jsonify({"success": False, "error": "No file or image data provided"}), 400
+
+        # 3. Try Supabase Storage first if backend has Supabase Storage credentials
+        cloud_url = _try_supabase_storage_upload(safe_name, binary_data, ext)
+        if cloud_url:
+            return jsonify({"success": True, "url": cloud_url, "filename": safe_name, "storage": "supabase"})
+
+        # 4. Try writing locally into frontend/uploads/ (handles read-only serverless gracefully)
+        try:
+            UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
             target_path = UPLOAD_DIR / safe_name
             with open(target_path, "wb") as f:
                 f.write(binary_data)
-
             return jsonify({
                 "success": True,
                 "url": f"uploads/{safe_name}",
-                "filename": safe_name
+                "filename": safe_name,
+                "storage": "local"
             })
-
-        return jsonify({"success": False, "error": "No file or image data provided"}), 400
+        except OSError:
+            return jsonify({
+                "success": False,
+                "readonly": True,
+                "message": "Read-only serverless filesystem; client compressed DataURL fallback recommended"
+            }), 200
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500

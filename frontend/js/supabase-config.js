@@ -4,12 +4,14 @@
  */
 
 // 1. SUPABASE DATABASE CONFIGURATION
+// Paste your Anon / Publishable key from:
+// https://supabase.com/dashboard/project/xanpwoxqwidruibavovz/settings/api-keys
 window.SUPABASE_CONFIG = {
   // Your Supabase Project URL
   SUPABASE_URL: "https://xanpwoxqwidruibavovz.supabase.co",
 
-  // Your Supabase Public Anonymous API Key (anon / public)
-  SUPABASE_ANON_KEY: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndtYWZrcGd5anR3b2dlem1tcHZtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc4MDIxNjYsImV4cCI6MjEwMzM3ODE2Nn0.7NWBHKvgjlTJ_BB5AhsdSx2hID7Nh6tMsbOS7AU-WQY"
+  // Replace with Project "xanpwoxqwidruibavovz" Public Anonymous / Publishable API Key
+  SUPABASE_ANON_KEY: "sb_publishable_IRvs4O6VCjoYgULZI5aWYA_e2x4Z21i"
 };
 
 // 2. VERCEL BACKEND API URL CONFIGURATION

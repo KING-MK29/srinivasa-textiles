@@ -137,25 +137,54 @@ def create_product():
         return jsonify({"success": False, "error": "Name and price are required"}), 400
 
     product_id = data.get("id") or f"ST-SKU-{str(uuid.uuid4())[:8].upper()}"
-    images = data.get("images", [data.get("image", "")])
-    image_url = data.get("image") or (images[0] if images else "")
+    images = data.get("images") or ([data.get("mainImage") or data.get("image") or data.get("image_url") or ""])
+    image_url = data.get("mainImage") or data.get("image") or data.get("image_url") or (images[0] if images else "")
+    original_price = data.get("originalPrice") or data.get("mrpINR") or data.get("originalPriceINR") or data.get("original_price")
+    silk_mark = bool(data.get("silkMark", data.get("silkMarkCertified", True)))
+    handloom_mark = bool(data.get("handloomMark", data.get("handloomMarkCertified", True)))
+    is_featured = bool(data.get("isFeatured", False))
 
-    execute_db(
-        """INSERT INTO products (
-            id, name, department, category, fabric, price, original_price, stock,
-            image_url, images, colors, weave, zari, occasion, origin, silk_mark,
-            handloom_mark, hsn_code, description, is_featured
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-        (
-            product_id, name, data.get("department", "Women"), data.get("category") or data.get("subCategory") or "Silk Sarees",
-            data.get("fabric", "Pure Silk"), price, data.get("originalPrice") or data.get("mrpINR") or data.get("original_price"),
-            data.get("stock", 10), image_url, json.dumps(images), json.dumps(data.get("colors", [])),
-            data.get("weave", ""), data.get("zari", ""), data.get("occasion", ""),
-            data.get("origin", "Kanchipuram, Tamil Nadu"), 1 if data.get("silkMark", True) else 0,
-            1 if data.get("handloomMark", True) else 0, data.get("hsnCode", "50072010"),
-            data.get("description", ""), 1 if data.get("isFeatured") else 0
+    existing = query_db("SELECT id FROM products WHERE id = %s", (product_id,), one=True)
+    if existing:
+        execute_db(
+            """UPDATE products SET
+                name = %s, subtitle = %s, department = %s, category = %s, age_group = %s,
+                fabric = %s, price = %s, original_price = %s, stock = %s,
+                image_url = %s, images = %s, colors = %s, weave = %s, zari = %s,
+                occasion = %s, origin = %s, silk_mark = %s, handloom_mark = %s,
+                hsn_code = %s, description = %s, is_featured = %s, updated_at = CURRENT_TIMESTAMP
+               WHERE id = %s""",
+            (
+                name, data.get("subtitle", ""), data.get("department", "Women"),
+                data.get("category") or data.get("subCategory") or "Silk Sarees",
+                data.get("ageGroup", "Adults"), data.get("fabric", "Pure Silk"),
+                price, original_price, data.get("stock", 10), image_url,
+                json.dumps(images), json.dumps(data.get("colors", [])),
+                data.get("weave", ""), data.get("zariType") or data.get("zari", ""),
+                data.get("occasion", ""), data.get("origin", "Kanchipuram, Tamil Nadu"),
+                silk_mark, handloom_mark, data.get("hsnCode", "50072010"),
+                data.get("description", ""), is_featured, product_id
+            )
         )
-    )
+    else:
+        execute_db(
+            """INSERT INTO products (
+                id, name, subtitle, department, category, age_group, fabric, price, original_price, stock,
+                image_url, images, colors, weave, zari, occasion, origin, silk_mark,
+                handloom_mark, hsn_code, description, is_featured
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            (
+                product_id, name, data.get("subtitle", ""), data.get("department", "Women"),
+                data.get("category") or data.get("subCategory") or "Silk Sarees",
+                data.get("ageGroup", "Adults"), data.get("fabric", "Pure Silk"),
+                price, original_price, data.get("stock", 10), image_url,
+                json.dumps(images), json.dumps(data.get("colors", [])),
+                data.get("weave", ""), data.get("zariType") or data.get("zari", ""),
+                data.get("occasion", ""), data.get("origin", "Kanchipuram, Tamil Nadu"),
+                silk_mark, handloom_mark, data.get("hsnCode", "50072010"),
+                data.get("description", ""), is_featured
+            )
+        )
 
     logger.info(f"Admin created product: {product_id} - {name}")
     return jsonify({"success": True, "message": "Product created successfully", "id": product_id}), 201
