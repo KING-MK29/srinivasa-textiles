@@ -12,6 +12,52 @@ load_dotenv(Path(__file__).resolve().parent.parent / '.env')
 DB_TYPE = "sqlite"
 _pg_cooldown_until = 0.0
 
+def _clean_env(name, default=""):
+    """Read an environment variable and strip accidental whitespace or wrapping quotes."""
+    val = os.getenv(name, default)
+    return (val or default).strip().strip('"').strip("'").strip()
+
+
+def _format_db_diagnostics(db_url="", host=None, port=None, user=None, password=None):
+    """Build a safe, password-free diagnostic string for PostgreSQL connection failures."""
+    from urllib.parse import urlparse
+
+    if db_url:
+        try:
+            parsed = urlparse(db_url)
+            pw = parsed.password or ""
+            flags = [
+                "mode=url",
+                f"user={parsed.username or '<missing>'}",
+                f"host={parsed.hostname or '<missing>'}",
+                f"port={parsed.port or '<default>'}",
+                f"pw_len={len(pw)}",
+                f"has_brackets={'[' in pw or ']' in pw}",
+            ]
+            if db_url.count("@") > 1:
+                flags.append("unencoded_at=True")
+            if "#" in db_url:
+                flags.append("unencoded_hash=True")
+            return " ".join(flags)
+        except Exception:
+            scheme_rest = db_url.split("://", 1)[-1]
+            before_at, sep, after_at = scheme_rest.rpartition("@")
+            safe_user = before_at.split(":", 1)[0] if (sep and ":" in before_at) else "<unknown>"
+            safe_host = after_at.split("/", 1)[0].split("?", 1)[0] if sep else "<unknown>"
+            has_brackets = ("[" in db_url) or ("]" in db_url)
+            return (
+                f"mode=url parse_error=True user={safe_user} host={safe_host} "
+                f"at_count={db_url.count('@')} has_brackets={has_brackets} has_hash={'#' in db_url}"
+            )
+
+    pw = password or ""
+    has_brackets = ("[" in pw) or ("]" in pw)
+    return (
+        f"mode=params user={user or '<missing>'} host={host or '<missing>'} "
+        f"port={port or '<default>'} pw_len={len(pw)} has_brackets={has_brackets}"
+    )
+
+
 def get_db_connection():
     """
     Returns a database connection. Connects to PostgreSQL/Supabase if configured,
@@ -20,25 +66,38 @@ def get_db_connection():
     global DB_TYPE, _pg_cooldown_until
     
     # Try PostgreSQL / Supabase if psycopg2 is installed and DB_TYPE is postgres
-    db_type_env = os.getenv("DB_TYPE", "sqlite").lower()
+    db_type_env = _clean_env("DB_TYPE", "sqlite").lower()
     if db_type_env in ("postgres", "postgresql") and time.time() >= _pg_cooldown_until:
+        db_url = ""
+        host = port = user = password = None
         try:
             import psycopg2
             import psycopg2.extras
-            db_url = os.getenv("DATABASE_URL")
-            if db_url and "your_database_password" not in db_url:
+            db_url = _clean_env("DATABASE_URL")
+            has_placeholder = (
+                "your_database_password" in db_url.lower()
+                or "[your-password]" in db_url.lower()
+            )
+            if db_url and not has_placeholder:
                 if "sslmode=" not in db_url and "localhost" not in db_url and "127.0.0.1" not in db_url:
                     db_url += ("&" if "?" in db_url else "?") + "sslmode=require"
                 conn = psycopg2.connect(db_url, connect_timeout=4)
                 DB_TYPE = "postgres"
                 return conn
+            elif has_placeholder:
+                _pg_cooldown_until = time.time() + 15.0
+                diag = _format_db_diagnostics(db_url=db_url)
+                print(
+                    f"⚠️ [Supabase/PostgreSQL Config Notice] DATABASE_URL still contains a placeholder "
+                    f"password ({diag}). Falling back to SQLite."
+                )
             else:
-                host = os.getenv("DB_HOST", "127.0.0.1")
-                port = int(os.getenv("DB_PORT", 5432))
-                user = os.getenv("DB_USER", "postgres")
-                password = os.getenv("DB_PASSWORD", "")
-                database = os.getenv("DB_NAME", "postgres")
-                sslmode = os.getenv("DB_SSLMODE", "require" if "supabase" in host else "prefer")
+                host = _clean_env("DB_HOST", "127.0.0.1")
+                port = int(_clean_env("DB_PORT", "5432"))
+                user = _clean_env("DB_USER", "postgres")
+                password = _clean_env("DB_PASSWORD", "")
+                database = _clean_env("DB_NAME", "postgres")
+                sslmode = _clean_env("DB_SSLMODE", "require" if "supabase" in host else "prefer")
                 conn = psycopg2.connect(
                     host=host,
                     port=port,
@@ -52,7 +111,10 @@ def get_db_connection():
                 return conn
         except Exception as e:
             _pg_cooldown_until = time.time() + 15.0
-            print(f"⚠️ [Supabase/PostgreSQL Connection Notice] Falling back to SQLite: {e}")
+            diag = _format_db_diagnostics(
+                db_url=db_url, host=host, port=port, user=user, password=password
+            )
+            print(f"⚠️ [Supabase/PostgreSQL Connection Notice] Falling back to SQLite ({diag}): {e}")
 
     # Default Portable SQLite Engine (uses system temp dir on read-only serverless filesystems like Vercel)
     DB_TYPE = "sqlite"

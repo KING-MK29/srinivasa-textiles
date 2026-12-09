@@ -2,7 +2,7 @@
 -- SRINIVASA TEXTILES - UNIFIED SUPABASE SCHEMA & SAFE UPGRADE MIGRATION
 -- Safe to run repeatedly on existing tables without losing any data.
 -- Run this in Supabase SQL Editor:
--- https://supabase.com/dashboard/project/xanpwoxqwidruibavovz/sql/new
+-- https://supabase.com/dashboard/project/eddggjldqictvgncrlkl/sql/new
 -- ==========================================================================
 
 -- 1. USERS TABLE (Backend Auth & Admin)
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS products (
   colors JSONB DEFAULT '[]'::jsonb,
   weave TEXT,
   zari TEXT,
-  occasion TEXT,
+  occasion TEXT,  
   origin TEXT DEFAULT 'Kanchipuram, Tamil Nadu',
   silk_mark BOOLEAN DEFAULT true,
   handloom_mark BOOLEAN DEFAULT true,

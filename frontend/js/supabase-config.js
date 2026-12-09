@@ -5,13 +5,13 @@
 
 // 1. SUPABASE DATABASE CONFIGURATION
 // Paste your Anon / Publishable key from:
-// https://supabase.com/dashboard/project/xanpwoxqwidruibavovz/settings/api-keys
+// https://supabase.com/dashboard/project/eddggjldqictvgncrlkl/settings/api-keys
 window.SUPABASE_CONFIG = {
   // Your Supabase Project URL
-  SUPABASE_URL: "https://xanpwoxqwidruibavovz.supabase.co",
+  SUPABASE_URL: "https://eddggjldqictvgncrlkl.supabase.co",
 
-  // Replace with Project "xanpwoxqwidruibavovz" Public Anonymous / Publishable API Key
-  SUPABASE_ANON_KEY: "sb_publishable_IRvs4O6VCjoYgULZI5aWYA_e2x4Z21i"
+  // Replace with Project "eddggjldqictvgncrlkl" Public Anonymous / Publishable API Key
+  SUPABASE_ANON_KEY: "sb_publishable_qxYyyO7-Nq2n1FOtSxMsug_oeWDzB3F"
 };
 
 // 2. VERCEL BACKEND API URL CONFIGURATION
@@ -24,7 +24,7 @@ window.SUPABASE_CONFIG = {
   );
 
   // Set your Vercel URL below (e.g. "https://your-project.vercel.app/api")
-  const VERCEL_API_URL = "https://srinivasa-textiles-fawn.vercel.app/api";
+  const VERCEL_API_URL = "https://srinivasa-textiles-eight.vercel.app/api";
 
   window.SRINIVASA_API_BASE = isLocal ? "http://localhost:5500/api" : VERCEL_API_URL;
   window.API_BASE_URL = window.SRINIVASA_API_BASE;
