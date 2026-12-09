@@ -24,7 +24,7 @@ window.SUPABASE_CONFIG = {
   );
 
   // Set your Vercel URL below (e.g. "https://your-project.vercel.app/api")
-  const VERCEL_API_URL = "https://srinivasa-textiles.vercel.app/api";
+  const VERCEL_API_URL = "https://srinivasa-textiles-fawn.vercel.app/api";
 
   window.SRINIVASA_API_BASE = isLocal ? "http://localhost:5500/api" : VERCEL_API_URL;
   window.API_BASE_URL = window.SRINIVASA_API_BASE;

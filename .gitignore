@@ -44,3 +44,7 @@ desktop.ini
 
 # Temporary scratch files
 scratch/
+
+# Vercel CLI local metadata
+.vercel/
+backend/.vercel/
