@@ -3,7 +3,7 @@
  * Real-time cloud sync for products, orders, feedbacks, and subscribers.
  */
 
-class SupabaseService {
+var SupabaseService = window.SupabaseService || class {
   constructor() {
     this.client = null;
     this.initialized = false;
@@ -55,7 +55,7 @@ class SupabaseService {
     try {
       const { data, error } = await this.client.from("products").select("*");
       if (error) throw error;
-      if (!data || data.length === 0) return null;
+      if (!data || data.length === 0) return [];
 
       // Transform DB row into frontend product format
       return data.map(row => {
@@ -118,47 +118,50 @@ class SupabaseService {
     }
   }
 
+  _toDbProduct(product) {
+    const primaryImg = product.mainImage || product.image || (Array.isArray(product.images) && product.images.length > 0 ? product.images[0] : (product.image_url || "assets/images/family_matching_combo.jpg"));
+    const imgList = Array.isArray(product.images) && product.images.length > 0
+      ? product.images
+      : (Array.isArray(product.gallery) && product.gallery.length > 0 ? product.gallery : [primaryImg]);
+
+    const priceVal = Number(product.priceINR || product.price || 0);
+    const mrpVal = Number(product.mrpINR || product.originalPriceINR || product.original_price || Math.round(priceVal * 1.3));
+
+    return {
+      id: product.id,
+      name: product.title || product.name || "Handcrafted Heritage Textile",
+      subtitle: product.subtitle || `${product.fabric || "Pure Silk"} Handloom Creation`,
+      department: product.department || "Women's Collection",
+      category: product.category || product.subCategory || "Silk Sarees",
+      age_group: product.ageGroup || "Adults",
+      fabric: product.fabric || "Kanchipuram Silk",
+      price: priceVal,
+      original_price: mrpVal,
+      stock: product.stockCount ?? product.stock ?? 10,
+      image_url: primaryImg,
+      images: imgList,
+      colors: Array.isArray(product.colors) ? product.colors : [],
+      weave: product.weave || "Traditional Pit-Loom Weave",
+      zari: product.zariType || product.zari || "Pure Gold Zari",
+      occasion: product.occasion || "Wedding & Muhurtham",
+      origin: product.origin || "Kanchipuram, Tamil Nadu",
+      silk_mark: Boolean(product.silkMarkCertified ?? product.silkMark ?? true),
+      handloom_mark: Boolean(product.handloomMarkCertified ?? product.handloomMark ?? true),
+      is_featured: Boolean(product.isFeatured ?? false),
+      rating: Number(product.rating || 4.9),
+      reviews_count: Number(product.reviewsCount || product.reviewCount || 1),
+      hsn_code: product.hsnCode || "50072010",
+      description: product.description || `Newly added ${product.title || product.name || "creation"} for ${product.department || "Family"} handcrafted by Srinivasa Textiles master artisans.`
+    };
+  }
+
   async upsertProduct(product) {
-    if (!this.isConfigured()) return null;
+    if (!this.isConfigured() || !product || !product.id) return null;
     try {
-      const primaryImg = product.mainImage || product.image || (Array.isArray(product.images) && product.images.length > 0 ? product.images[0] : (product.image_url || "assets/images/family_matching_combo.jpg"));
-      const imgList = Array.isArray(product.images) && product.images.length > 0
-        ? product.images
-        : (Array.isArray(product.gallery) && product.gallery.length > 0 ? product.gallery : [primaryImg]);
-
-      const priceVal = Number(product.priceINR || product.price || 0);
-      const mrpVal = Number(product.mrpINR || product.originalPriceINR || product.original_price || Math.round(priceVal * 1.3));
-
-      const dbProduct = {
-        id: product.id,
-        name: product.title || product.name || "Handcrafted Heritage Textile",
-        subtitle: product.subtitle || `${product.fabric || "Pure Silk"} Handloom Creation`,
-        department: product.department || "Women's Collection",
-        category: product.category || product.subCategory || "Silk Sarees",
-        age_group: product.ageGroup || "Adults",
-        fabric: product.fabric || "Kanchipuram Silk",
-        price: priceVal,
-        original_price: mrpVal,
-        stock: product.stockCount ?? product.stock ?? 10,
-        image_url: primaryImg,
-        images: imgList,
-        colors: Array.isArray(product.colors) ? product.colors : [],
-        weave: product.weave || "Traditional Pit-Loom Weave",
-        zari: product.zariType || product.zari || "Pure Gold Zari",
-        occasion: product.occasion || "Wedding & Muhurtham",
-        origin: product.origin || "Kanchipuram, Tamil Nadu",
-        silk_mark: Boolean(product.silkMarkCertified ?? product.silkMark ?? true),
-        handloom_mark: Boolean(product.handloomMarkCertified ?? product.handloomMark ?? true),
-        is_featured: Boolean(product.isFeatured ?? false),
-        rating: Number(product.rating || 4.9),
-        reviews_count: Number(product.reviewsCount || product.reviewCount || 1),
-        hsn_code: product.hsnCode || "50072010",
-        description: product.description || `Newly added ${product.title || product.name} for ${product.department || "Family"} handcrafted by Srinivasa Textiles master artisans.`
-      };
-
+      const dbProduct = this._toDbProduct(product);
       const { data, error } = await this.client.from("products").upsert([dbProduct], { onConflict: "id" });
       if (error) throw error;
-      return data;
+      return data || true;
     } catch (err) {
       console.warn("Supabase upsertProduct error:", err.message);
       return null;
@@ -166,7 +169,7 @@ class SupabaseService {
   }
 
   async deleteProduct(id) {
-    if (!this.isConfigured()) return null;
+    if (!this.isConfigured() || !id) return null;
     try {
       const { error } = await this.client.from("products").delete().eq("id", id);
       if (error) throw error;
@@ -182,32 +185,134 @@ class SupabaseService {
       return { success: false, message: "Supabase not configured. Please check your credentials in js/supabase-config.js." };
     }
     try {
-      const formatted = catalogList.map(product => ({
-        id: product.id,
-        name: product.title || product.name,
-        department: product.department || "Women",
-        category: product.category || "Silk Sarees",
-        fabric: product.fabric || "Kanchipuram Silk",
-        price: Number(product.priceINR || product.price || 0),
-        original_price: Number(product.originalPriceINR || product.original_price || 0),
-        stock: product.stockCount ?? product.stock ?? 10,
-        image_url: Array.isArray(product.images) && product.images.length > 0 ? product.images[0] : (product.image || product.image_url || ""),
-        images: Array.isArray(product.images) ? product.images : [product.image || product.image_url],
-        colors: Array.isArray(product.colors) ? product.colors : [],
-        weave: product.weave || "Traditional Pit-Loom Weave",
-        zari: product.zariType || product.zari || "Pure Gold Zari",
-        occasion: product.occasion || "Wedding & Muhurtham",
-        origin: product.origin || "Kanchipuram, Tamil Nadu",
-        silk_mark: product.silkMarkCertified ?? true,
-        handloom_mark: product.handloomMarkCertified ?? true,
-        hsn_code: product.hsnCode || "50072010",
-        description: product.description || ""
-      }));
+      const formatted = (catalogList || []).filter(p => p && p.id).map(p => this._toDbProduct(p));
+      if (formatted.length === 0) return { success: true, count: 0, message: "No products to sync." };
 
       const { data, error } = await this.client.from("products").upsert(formatted, { onConflict: "id" });
       if (error) throw error;
-      return { success: true, count: formatted.length, data };
+      return { success: true, count: formatted.length, message: `${formatted.length} products synced to Supabase.`, data };
     } catch (err) {
+      return { success: false, message: err.message };
+    }
+  }
+
+  // ==========================================
+  // COUPONS & OFFERS SYNC (Live Rows)
+  // ==========================================
+  _toDbCoupon(coupon, includeExtended = true) {
+    const cleanCode = String(coupon.code || "").trim().toUpperCase();
+    const validUntilRaw = String(coupon.validUntil || coupon.valid_until || "").trim();
+    const row = {
+      id: coupon.id || `cp-${cleanCode.toLowerCase()}`,
+      code: cleanCode,
+      discount_percent: Number(coupon.discountPercent ?? coupon.discount_percent ?? 0),
+      max_discount: coupon.maxDiscount !== null && coupon.maxDiscount !== undefined && coupon.maxDiscount !== ""
+        ? Number(coupon.maxDiscount)
+        : null,
+      min_order_value: Number(coupon.minOrderValue ?? coupon.min_order_value ?? 0),
+      is_active: (coupon.isActive === false || coupon.is_active === 0 || coupon.is_active === false) ? 0 : 1,
+      valid_until: /^\d{4}-\d{2}-\d{2}$/.test(validUntilRaw) ? validUntilRaw : null,
+      badge: String(coupon.badge || "Festive Discount").trim(),
+      title: String(coupon.title || `${cleanCode} Privilege`).trim(),
+      description: String(coupon.description || "").trim()
+    };
+    if (includeExtended) {
+      row.discount_type = (coupon.discountType || coupon.discount_type) === "flat" ? "flat" : "percent";
+      row.discount_amount = Number(coupon.discountAmount ?? coupon.discount_amount ?? 0);
+      row.usage_count = Number(coupon.usageCount ?? coupon.usage_count ?? 0);
+      row.updated_at = new Date().toISOString();
+    }
+    return row;
+  }
+
+  _fromDbCoupon(row) {
+    const discountType = row.discount_type === "flat" || (Number(row.discount_amount || 0) > 0 && Number(row.discount_percent || 0) === 0)
+      ? "flat"
+      : "percent";
+    return {
+      id: row.id,
+      code: String(row.code || "").toUpperCase(),
+      badge: row.badge || "",
+      title: row.title || `${row.code} Special Offer`,
+      discountType,
+      discountPercent: Number(row.discount_percent || 0),
+      discountAmount: Number(row.discount_amount || 0),
+      minOrderValue: Number(row.min_order_value || 0),
+      maxDiscount: row.max_discount !== null && row.max_discount !== undefined ? Number(row.max_discount) : null,
+      validUntil: row.valid_until || "",
+      isActive: row.is_active !== 0 && row.is_active !== false,
+      description: row.description || "",
+      usageCount: Number(row.usage_count || 0),
+      createdAt: row.created_at || new Date().toISOString(),
+      updatedAt: row.updated_at || row.created_at || new Date().toISOString()
+    };
+  }
+
+  async getCoupons() {
+    if (!this.isConfigured()) return null;
+    try {
+      const { data, error } = await this.client.from("coupons").select("*").order("created_at", { ascending: false });
+      if (error) throw error;
+      if (!data || data.length === 0) return [];
+      return data.map(r => this._fromDbCoupon(r));
+    } catch (err) {
+      console.warn("Supabase getCoupons error:", err.message);
+      return null;
+    }
+  }
+
+  async upsertCoupon(coupon) {
+    if (!this.isConfigured() || !coupon || !coupon.code) return null;
+    try {
+      const dbCoupon = this._toDbCoupon(coupon, true);
+      let { data, error } = await this.client.from("coupons").upsert([dbCoupon], { onConflict: "code" });
+      if (error && /column|schema cache/i.test(error.message || "")) {
+        const legacyCoupon = this._toDbCoupon(coupon, false);
+        const retry = await this.client.from("coupons").upsert([legacyCoupon], { onConflict: "code" });
+        data = retry.data;
+        error = retry.error;
+      }
+      if (error) throw error;
+      return data || true;
+    } catch (err) {
+      console.warn("Supabase upsertCoupon error:", err.message);
+      return null;
+    }
+  }
+
+  async deleteCoupon(id, code = "") {
+    if (!this.isConfigured() || (!id && !code)) return null;
+    try {
+      if (id) {
+        const { error } = await this.client.from("coupons").delete().eq("id", id);
+        if (error) throw error;
+      }
+      if (code) {
+        await this.client.from("coupons").delete().eq("code", String(code).trim().toUpperCase());
+      }
+      return true;
+    } catch (err) {
+      console.warn("Supabase deleteCoupon error:", err.message);
+      return false;
+    }
+  }
+
+  async seedInitialCoupons(couponsList) {
+    if (!this.isConfigured()) return { success: false };
+    try {
+      const list = (couponsList || []).filter(c => c && c.code);
+      if (list.length === 0) return { success: true, count: 0 };
+      let rows = list.map(c => this._toDbCoupon(c, true));
+      let { error } = await this.client.from("coupons").upsert(rows, { onConflict: "code" });
+      if (error && /column|schema cache/i.test(error.message || "")) {
+        rows = list.map(c => this._toDbCoupon(c, false));
+        const retry = await this.client.from("coupons").upsert(rows, { onConflict: "code" });
+        error = retry.error;
+      }
+      if (error) throw error;
+      return { success: true, count: rows.length };
+    } catch (err) {
+      console.warn("Supabase seedInitialCoupons error:", err.message);
       return { success: false, message: err.message };
     }
   }
@@ -565,6 +670,73 @@ class SupabaseService {
     }
   }
 
+  async saveBulkOrder(order) {
+    if (!this.isConfigured() || !order || !order.bulkOrderId) return null;
+    try {
+      const row = {
+        id: order.bulkOrderId,
+        bulk_order_id: order.bulkOrderId,
+        institution_name: order.clientCompany || "Wholesale Partner",
+        contact_person: order.contactPerson || "Proprietor",
+        phone: order.phone || "",
+        email: order.email || "",
+        package_title: order.itemsDescription || order.orderType || "Wholesale Package",
+        category: order.orderType || "Wholesale",
+        total_units: Number(order.totalPieces || 1),
+        total_amount: Number(order.totalAmountINR || 0),
+        status: order.orderStatus || "Under Production"
+      };
+      const { data, error } = await this.client.from("bulk_orders").upsert([row], { onConflict: "bulk_order_id" });
+      if (error) throw error;
+      return data || true;
+    } catch (err) {
+      console.warn("Supabase saveBulkOrder error:", err.message);
+      return null;
+    }
+  }
+
+  async updateBulkOrderStatus(bulkOrderId, newStatus) {
+    if (!this.isConfigured() || !bulkOrderId) return null;
+    try {
+      const { error } = await this.client.from("bulk_orders").update({ status: newStatus }).eq("bulk_order_id", bulkOrderId);
+      if (error) throw error;
+      return true;
+    } catch (err) {
+      console.warn("Supabase updateBulkOrderStatus error:", err.message);
+      return false;
+    }
+  }
+
+  subscribeRealtime(handlers = {}) {
+    if (!this.isConfigured() || this._realtimeChannel) return null;
+    try {
+      const ch = this.client.channel("st_live_db_changes");
+      ["products", "coupons", "orders", "store_state"].forEach((tableName) => {
+        ch.on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: tableName },
+          (payload) => {
+            if (tableName === "products" && typeof handlers.onProductsChange === "function") {
+              handlers.onProductsChange(payload);
+            } else if (tableName === "coupons" && typeof handlers.onCouponsChange === "function") {
+              handlers.onCouponsChange(payload);
+            } else if (tableName === "orders" && typeof handlers.onOrdersChange === "function") {
+              handlers.onOrdersChange(payload);
+            } else if (tableName === "store_state" && typeof handlers.onStateChange === "function") {
+              handlers.onStateChange(payload);
+            }
+          }
+        );
+      });
+      ch.subscribe();
+      this._realtimeChannel = ch;
+      return ch;
+    } catch (err) {
+      console.warn("Supabase Realtime subscribe note:", err.message);
+      return null;
+    }
+  }
+
   // ==========================================
   // FESTIVE CAMPAIGN REALTIME SYNC
   // ==========================================
@@ -584,7 +756,9 @@ class SupabaseService {
       return null;
     }
   }
-}
+};
 
-// Global initialization
-window.supabaseService = new SupabaseService();
+window.SupabaseService = SupabaseService;
+if (!window.supabaseService) {
+  window.supabaseService = new SupabaseService();
+}

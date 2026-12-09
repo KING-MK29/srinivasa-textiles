@@ -228,7 +228,9 @@ CREATE TABLE IF NOT EXISTS reviews (
 CREATE TABLE IF NOT EXISTS coupons (
   id TEXT PRIMARY KEY,
   code TEXT UNIQUE NOT NULL,
+  discount_type TEXT DEFAULT 'percent',
   discount_percent NUMERIC DEFAULT 10,
+  discount_amount NUMERIC DEFAULT 0,
   max_discount NUMERIC,
   min_order_value NUMERIC DEFAULT 0,
   is_active INTEGER DEFAULT 1,
@@ -236,14 +238,21 @@ CREATE TABLE IF NOT EXISTS coupons (
   badge TEXT DEFAULT 'Festive Discount',
   title TEXT,
   description TEXT,
-  created_at TIMESTAMPTZ DEFAULT now() NOT NULL
+  usage_count INTEGER DEFAULT 0,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT now() NOT NULL
 );
 
-INSERT INTO coupons (id, code, discount_percent, max_discount, min_order_value, is_active, badge, title)
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS discount_type TEXT DEFAULT 'percent';
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS discount_amount NUMERIC DEFAULT 0;
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS usage_count INTEGER DEFAULT 0;
+ALTER TABLE coupons ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now();
+
+INSERT INTO coupons (id, code, discount_type, discount_percent, discount_amount, max_discount, min_order_value, is_active, badge, title)
 VALUES
-  ('cp-1', 'HERITAGE10', 10, 1000, 1000, 1, 'Heritage Special', 'Flat 10% Off Pure Silks'),
-  ('cp-2', 'SRINIVASA20', 20, 2500, 3000, 1, 'Royal Privilege', '20% Off Orders Above ₹3,000'),
-  ('cp-3', 'BRIDAL15', 15, 5000, 10000, 1, 'Bridal Trousseau', '15% Off Bridal Collections')
+  ('cp-1', 'HERITAGE10', 'percent', 10, 0, 1000, 1000, 1, 'Heritage Special', 'Flat 10% Off Pure Silks'),
+  ('cp-2', 'SRINIVASA20', 'percent', 20, 0, 2500, 3000, 1, 'Royal Privilege', '20% Off Orders Above ₹3,000'),
+  ('cp-3', 'BRIDAL15', 'percent', 15, 0, 5000, 10000, 1, 'Bridal Trousseau', '15% Off Bridal Collections')
 ON CONFLICT (code) DO NOTHING;
 
 -- 9. CENTRAL STORE STATE TABLE (Multi-Device Realtime Sync across Vercel Lambdas)
@@ -273,24 +282,29 @@ CREATE TABLE IF NOT EXISTS bulk_orders (
 -- REALTIME PUBLICATION & REPLICA IDENTITY
 -- ==========================================================================
 ALTER TABLE orders REPLICA IDENTITY FULL;
+ALTER TABLE products REPLICA IDENTITY FULL;
+ALTER TABLE coupons REPLICA IDENTITY FULL;
 
 DO $$
+DECLARE
+  tbl TEXT;
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_publication_tables
-    WHERE pubname = 'supabase_realtime' AND tablename = 'orders'
-  ) THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE orders;
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_publication_tables
-    WHERE pubname = 'supabase_realtime' AND tablename = 'products'
-  ) THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE products;
-  END IF;
-EXCEPTION
-  WHEN undefined_object THEN
-    CREATE PUBLICATION supabase_realtime FOR TABLE orders, products;
+  FOREACH tbl IN ARRAY ARRAY['orders', 'products', 'coupons', 'store_state', 'bulk_orders']
+  LOOP
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND tablename = tbl
+      ) THEN
+        EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE %I', tbl);
+      END IF;
+    EXCEPTION
+      WHEN undefined_object THEN
+        EXECUTE 'CREATE PUBLICATION supabase_realtime FOR TABLE orders, products, coupons, store_state, bulk_orders';
+        EXIT;
+      WHEN OTHERS THEN NULL;
+    END;
+  END LOOP;
 END $$;
 
 -- ==========================================================================
@@ -311,27 +325,27 @@ DROP POLICY IF EXISTS "Allow public select own order" ON orders;
 DROP POLICY IF EXISTS "Allow admin/service update on orders" ON orders;
 CREATE POLICY "Allow public insert on orders" ON orders FOR INSERT WITH CHECK (true);
 CREATE POLICY "Allow public select own order" ON orders FOR SELECT USING (true);
-CREATE POLICY "Allow admin/service update on orders" ON orders FOR UPDATE USING (true);
+CREATE POLICY "Allow admin/service update on orders" ON orders FOR UPDATE USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow public select on products" ON products;
 DROP POLICY IF EXISTS "Allow public upsert on products" ON products;
 DROP POLICY IF EXISTS "Allow admin write on products" ON products;
 CREATE POLICY "Allow public select on products" ON products FOR SELECT USING (true);
-CREATE POLICY "Allow admin write on products" ON products FOR ALL USING (true);
+CREATE POLICY "Allow admin write on products" ON products FOR ALL USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow public insert on subscribers" ON subscribers;
 DROP POLICY IF EXISTS "Allow admin read on subscribers" ON subscribers;
 DROP POLICY IF EXISTS "Allow public upsert on subscribers" ON subscribers;
 CREATE POLICY "Allow public insert on subscribers" ON subscribers FOR INSERT WITH CHECK (true);
 CREATE POLICY "Allow admin read on subscribers" ON subscribers FOR SELECT USING (true);
-CREATE POLICY "Allow public upsert on subscribers" ON subscribers FOR UPDATE USING (true);
+CREATE POLICY "Allow public upsert on subscribers" ON subscribers FOR UPDATE USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow public insert on feedbacks" ON feedbacks;
 DROP POLICY IF EXISTS "Allow public select on feedbacks" ON feedbacks;
 DROP POLICY IF EXISTS "Allow public update on feedbacks" ON feedbacks;
 CREATE POLICY "Allow public insert on feedbacks" ON feedbacks FOR INSERT WITH CHECK (true);
 CREATE POLICY "Allow public select on feedbacks" ON feedbacks FOR SELECT USING (true);
-CREATE POLICY "Allow public update on feedbacks" ON feedbacks FOR UPDATE USING (true);
+CREATE POLICY "Allow public update on feedbacks" ON feedbacks FOR UPDATE USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow public select on reviews" ON reviews;
 CREATE POLICY "Allow public select on reviews" ON reviews FOR SELECT USING (true);
@@ -339,17 +353,19 @@ CREATE POLICY "Allow public select on reviews" ON reviews FOR SELECT USING (true
 DROP POLICY IF EXISTS "Allow public select on coupons" ON coupons;
 DROP POLICY IF EXISTS "Allow admin write on coupons" ON coupons;
 CREATE POLICY "Allow public select on coupons" ON coupons FOR SELECT USING (true);
-CREATE POLICY "Allow admin write on coupons" ON coupons FOR ALL USING (true);
+CREATE POLICY "Allow admin write on coupons" ON coupons FOR ALL USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow public select on store_state" ON store_state;
 DROP POLICY IF EXISTS "Allow all write on store_state" ON store_state;
 CREATE POLICY "Allow public select on store_state" ON store_state FOR SELECT USING (true);
-CREATE POLICY "Allow all write on store_state" ON store_state FOR ALL USING (true);
+CREATE POLICY "Allow all write on store_state" ON store_state FOR ALL USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Allow public insert on bulk_orders" ON bulk_orders;
 DROP POLICY IF EXISTS "Allow public select on bulk_orders" ON bulk_orders;
+DROP POLICY IF EXISTS "Allow admin write on bulk_orders" ON bulk_orders;
 CREATE POLICY "Allow public insert on bulk_orders" ON bulk_orders FOR INSERT WITH CHECK (true);
 CREATE POLICY "Allow public select on bulk_orders" ON bulk_orders FOR SELECT USING (true);
+CREATE POLICY "Allow admin write on bulk_orders" ON bulk_orders FOR ALL USING (true) WITH CHECK (true);
 
 -- ==========================================================================
 -- STORAGE BUCKET & PUBLIC IMAGE POLICIES ('product-images')

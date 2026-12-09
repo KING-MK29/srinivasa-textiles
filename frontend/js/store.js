@@ -20,6 +20,7 @@ const STORE_KEYS = {
   BULK_SETTINGS: "st_bulk_settings_data_v2",
   COUPONS: "st_coupons_data_v2",
   DELETED_COUPONS: "st_deleted_coupons_data_v2",
+  DELETED_PRODUCTS: "st_deleted_products_v2",
   FESTIVE_CAMPAIGN: "st_festive_campaign_v1",
   FAMILY_COMBOS: "st_family_combos_v1",
   FAMILY_COMBO_ORDERS: "st_family_combo_orders_v1",
@@ -452,6 +453,7 @@ class TextileStore {
       this.save(STORE_KEYS.COUPONS, this.coupons);
     }
     this.deletedCoupons = this.load(STORE_KEYS.DELETED_COUPONS, []);
+    this.deletedProducts = this.load(STORE_KEYS.DELETED_PRODUCTS, []);
 
     // Ensure all default festive coupons exist unless explicitly deleted by store owner
     let couponsUpdated = false;
@@ -500,6 +502,17 @@ class TextileStore {
     // Central Shared Server Synchronization for ALL Users and Devices
     this.initCentralSync();
     this.setupRealtimeSync();
+    this.scheduleSupabaseSync();
+  }
+
+  scheduleSupabaseSync() {
+    if (typeof window === "undefined") return;
+    const runSync = () => { this.initSupabaseSync(); };
+    if (typeof document !== "undefined" && document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", runSync, { once: true });
+    } else {
+      setTimeout(runSync, 50);
+    }
   }
 
   setupRealtimeSync() {
@@ -516,6 +529,7 @@ class TextileStore {
           } else if (data && (data.type === "COUPONS_UPDATED" || data.type === "FESTIVE_CAMPAIGN_UPDATED")) {
             this.coupons = this.load(STORE_KEYS.COUPONS, DEFAULT_COUPONS);
             this.deletedCoupons = this.load(STORE_KEYS.DELETED_COUPONS, []);
+    this.deletedProducts = this.load(STORE_KEYS.DELETED_PRODUCTS, []);
             this.validateActiveCoupon();
             window.dispatchEvent(new CustomEvent("couponsUpdated", { detail: { coupons: this.coupons, deletedCoupons: this.deletedCoupons, ...(data.payload || {}) } }));
             if (data.type === "FESTIVE_CAMPAIGN_UPDATED" || (data.payload && data.payload.campaign)) {
@@ -547,6 +561,7 @@ class TextileStore {
         if (e.key === STORE_KEYS.COUPONS || e.key === STORE_KEYS.DELETED_COUPONS) {
           this.coupons = this.load(STORE_KEYS.COUPONS, DEFAULT_COUPONS);
           this.deletedCoupons = this.load(STORE_KEYS.DELETED_COUPONS, []);
+    this.deletedProducts = this.load(STORE_KEYS.DELETED_PRODUCTS, []);
           this.validateActiveCoupon();
           window.dispatchEvent(new CustomEvent("couponsUpdated", { detail: { coupons: this.coupons, deletedCoupons: this.deletedCoupons } }));
         } else if (e.key === STORE_KEYS.FESTIVE_CAMPAIGN) {
@@ -664,8 +679,13 @@ class TextileStore {
       let ordersChanged = false;
 
       // Sync catalog
+      if (Array.isArray(s[STORE_KEYS.DELETED_PRODUCTS])) {
+        this.deletedProducts = s[STORE_KEYS.DELETED_PRODUCTS];
+        try { localStorage.setItem(STORE_KEYS.DELETED_PRODUCTS, JSON.stringify(this.deletedProducts)); } catch (e) {}
+      }
       if (Array.isArray(s[STORE_KEYS.CATALOG])) {
-        this.catalog = s[STORE_KEYS.CATALOG];
+        const delSet = new Set(this.deletedProducts || []);
+        this.catalog = s[STORE_KEYS.CATALOG].filter(p => p && !delSet.has(p.id));
         try { localStorage.setItem(STORE_KEYS.CATALOG, JSON.stringify(this.catalog)); } catch (e) {}
         catalogChanged = true;
       }
@@ -820,71 +840,204 @@ class TextileStore {
   }
 
   async initSupabaseSync() {
-    if (typeof window !== "undefined" && window.supabaseService) {
-      try {
-        // Products sync: merge with existing catalog rather than replacing entirely
-        const remoteProducts = await window.supabaseService.getProducts();
-        if (Array.isArray(remoteProducts) && remoteProducts.length > 0) {
-          const merged = [];
-          const seenIds = new Set();
-
-          // 1. Process remote products (merge with local product metadata if present)
-          for (const rp of remoteProducts) {
-            seenIds.add(rp.id);
-            const localMatch = this.catalog.find(lp => lp.id === rp.id);
-            merged.push(localMatch ? { ...localMatch, ...rp } : rp);
-          }
-
-          // 2. Preserve any local products that are not yet in remote
-          for (const lp of this.catalog) {
-            if (!seenIds.has(lp.id)) {
-              merged.push(lp);
-              seenIds.add(lp.id);
-              // Also sync this local product to Supabase so it becomes available to all devices
-              try {
-                window.supabaseService.upsertProduct(lp);
-              } catch (e) { }
-            }
-          }
-
-          this.catalog = merged;
-          this.save(STORE_KEYS.CATALOG, this.catalog);
-          window.dispatchEvent(new CustomEvent("catalogUpdated", { detail: { catalog: this.catalog } }));
-          window.dispatchEvent(new CustomEvent("productsUpdated", { detail: { catalog: this.catalog } }));
-        }
-      } catch (err) {
-        console.warn("[Supabase] Products sync error:", err);
-      }
-
-      // Orders sync
-      try {
-        const remoteOrders = await window.supabaseService.getOrders();
-        if (Array.isArray(remoteOrders) && remoteOrders.length > 0) {
-          const existingMap = new Map((this.orders || []).map(o => [o.orderId, o]));
-          remoteOrders.forEach(ro => {
-            existingMap.set(ro.orderId, { ...(existingMap.get(ro.orderId) || {}), ...ro });
-          });
-          this.orders = Array.from(existingMap.values());
-          this.orders.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
-          this.save(STORE_KEYS.ORDERS, this.orders);
-          window.dispatchEvent(new CustomEvent("ordersUpdated"));
-        }
-      } catch (err) {
-        console.warn("[Supabase] Orders sync error:", err);
-      }
-
-      // Feedbacks sync
-      try {
-        const remoteFeedbacks = await window.supabaseService.getFeedbacks();
-        if (Array.isArray(remoteFeedbacks) && remoteFeedbacks.length > 0) {
-          this.feedbacks = remoteFeedbacks;
-          this.save(STORE_KEYS.FEEDBACK, this.feedbacks);
-          window.dispatchEvent(new CustomEvent("feedbacksUpdated"));
-        }
-      } catch (err) {
-        console.warn("[Supabase] Feedbacks sync error:", err);
-      }
+    if (typeof window === "undefined" || !window.supabaseService || !window.supabaseService.isConfigured()) {
+      return;
     }
+    if (this._supaSyncInProgress) return;
+    this._supaSyncInProgress = true;
+    try {
+      const supaUrl = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.SUPABASE_URL) || "default";
+      const supaRefKey = "st_supa_seeded_" + String(supaUrl).replace(/[^a-z0-9]/gi, "_");
+
+      await this._syncSupabaseProducts(supaRefKey);
+      await this._syncSupabaseCoupons(supaRefKey);
+      await this._syncSupabaseOrdersAndFeedbacks();
+      this._setupSupabaseRealtime();
+    } finally {
+      this._supaSyncInProgress = false;
+    }
+  }
+
+  async _syncSupabaseProducts(supaRefKey) {
+    try {
+      const remoteProducts = await window.supabaseService.getProducts();
+      if (!Array.isArray(remoteProducts)) return;
+
+      const prodSeedKey = `${supaRefKey}_products`;
+      let hasSeededBefore = false;
+      try { hasSeededBefore = localStorage.getItem(prodSeedKey) === "true"; } catch (e) {}
+
+      const deletedSet = new Set(this.deletedProducts || []);
+
+      if (remoteProducts.length === 0) {
+        if (!hasSeededBefore && Array.isArray(this.catalog) && this.catalog.length > 0) {
+          const toSeed = this.catalog.filter(p => p && p.id && !deletedSet.has(p.id));
+          if (toSeed.length > 0) {
+            await window.supabaseService.seedInitialCatalog(toSeed);
+          }
+          try { localStorage.setItem(prodSeedKey, "true"); } catch (e) {}
+        }
+        return;
+      }
+
+      try { localStorage.setItem(prodSeedKey, "true"); } catch (e) {}
+      const merged = [];
+      const seenIds = new Set();
+
+      for (const rp of remoteProducts) {
+        if (!rp || !rp.id) continue;
+        if (deletedSet.has(rp.id)) {
+          window.supabaseService.deleteProduct(rp.id);
+          continue;
+        }
+        seenIds.add(rp.id);
+        const localMatch = (this.catalog || []).find(lp => lp.id === rp.id);
+        merged.push(localMatch ? { ...localMatch, ...rp } : rp);
+      }
+
+      if (!hasSeededBefore) {
+        for (const lp of (this.catalog || [])) {
+          if (lp && lp.id && !seenIds.has(lp.id) && !deletedSet.has(lp.id)) {
+            merged.push(lp);
+            seenIds.add(lp.id);
+            window.supabaseService.upsertProduct(lp);
+          }
+        }
+      }
+
+      this.catalog = merged;
+      try { localStorage.setItem(STORE_KEYS.CATALOG, JSON.stringify(this.catalog)); } catch (e) {}
+      window.dispatchEvent(new CustomEvent("catalogUpdated", { detail: { catalog: this.catalog } }));
+      window.dispatchEvent(new CustomEvent("productsUpdated", { detail: { catalog: this.catalog, products: this.catalog } }));
+      window.dispatchEvent(new CustomEvent("stockUpdated", { detail: { catalog: this.catalog } }));
+    } catch (err) {
+      console.warn("[Supabase] Products sync error:", err);
+    }
+  }
+
+  async _syncSupabaseCoupons(supaRefKey) {
+    try {
+      const remoteCoupons = await window.supabaseService.getCoupons();
+      if (!Array.isArray(remoteCoupons)) return;
+
+      const cpSeedKey = `${supaRefKey}_coupons`;
+      let hasSeededBefore = false;
+      try { hasSeededBefore = localStorage.getItem(cpSeedKey) === "true"; } catch (e) {}
+
+      const deletedCodes = new Set((this.deletedCoupons || []).map(d => (d.code || "").toUpperCase()));
+
+      if (remoteCoupons.length === 0) {
+        if (!hasSeededBefore && Array.isArray(this.coupons) && this.coupons.length > 0) {
+          const toSeed = this.coupons.filter(c => c && c.code && !deletedCodes.has(c.code.toUpperCase()));
+          if (toSeed.length > 0) {
+            await window.supabaseService.seedInitialCoupons(toSeed);
+          }
+          try { localStorage.setItem(cpSeedKey, "true"); } catch (e) {}
+        }
+        return;
+      }
+
+      try { localStorage.setItem(cpSeedKey, "true"); } catch (e) {}
+      const merged = [];
+      const seenCodes = new Set();
+
+      for (const rc of remoteCoupons) {
+        if (!rc || !rc.code) continue;
+        const upperCode = rc.code.toUpperCase();
+        if (deletedCodes.has(upperCode)) {
+          window.supabaseService.deleteCoupon(rc.id, upperCode);
+          continue;
+        }
+        seenCodes.add(upperCode);
+        const localMatch = (this.coupons || []).find(lc => (lc.code || "").toUpperCase() === upperCode || lc.id === rc.id);
+        merged.push(localMatch ? { ...localMatch, ...rc } : rc);
+      }
+
+      if (!hasSeededBefore) {
+        for (const lc of (this.coupons || [])) {
+          const upper = (lc.code || "").toUpperCase();
+          if (upper && !seenCodes.has(upper) && !deletedCodes.has(upper)) {
+            merged.push(lc);
+            seenCodes.add(upper);
+            window.supabaseService.upsertCoupon(lc);
+          }
+        }
+      }
+
+      this.coupons = merged;
+      try { localStorage.setItem(STORE_KEYS.COUPONS, JSON.stringify(this.coupons)); } catch (e) {}
+      this.validateActiveCoupon();
+      window.dispatchEvent(new CustomEvent("couponsUpdated", { detail: { coupons: this.coupons, deletedCoupons: this.deletedCoupons } }));
+    } catch (err) {
+      console.warn("[Supabase] Coupons sync error:", err);
+    }
+  }
+
+  async _syncSupabaseOrdersAndFeedbacks() {
+    try {
+      const remoteOrders = await window.supabaseService.getOrders();
+      if (Array.isArray(remoteOrders) && remoteOrders.length > 0) {
+        const existingMap = new Map((this.orders || []).map(o => [o.orderId, o]));
+        remoteOrders.forEach(ro => {
+          existingMap.set(ro.orderId, { ...(existingMap.get(ro.orderId) || {}), ...ro });
+        });
+        this.orders = Array.from(existingMap.values());
+        this.orders.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+        try { localStorage.setItem(STORE_KEYS.ORDERS, JSON.stringify(this.orders)); } catch (e) {}
+        window.dispatchEvent(new CustomEvent("ordersUpdated"));
+      }
+    } catch (err) {
+      console.warn("[Supabase] Orders sync error:", err);
+    }
+
+    try {
+      const remoteFeedbacks = await window.supabaseService.getFeedbacks();
+      if (Array.isArray(remoteFeedbacks) && remoteFeedbacks.length > 0) {
+        this.feedbacks = remoteFeedbacks;
+        try { localStorage.setItem(STORE_KEYS.FEEDBACK, JSON.stringify(this.feedbacks)); } catch (e) {}
+        window.dispatchEvent(new CustomEvent("feedbacksUpdated"));
+      }
+    } catch (err) {
+      console.warn("[Supabase] Feedbacks sync error:", err);
+    }
+  }
+
+  _setupSupabaseRealtime() {
+    if (this._supaRealtimeBound || !window.supabaseService || typeof window.supabaseService.subscribeRealtime !== "function") {
+      return;
+    }
+    this._supaRealtimeBound = true;
+    const debounce = (key, fn, delay = 350) => {
+      if (!this._rtTimers) this._rtTimers = {};
+      clearTimeout(this._rtTimers[key]);
+      this._rtTimers[key] = setTimeout(fn, delay);
+    };
+    window.supabaseService.subscribeRealtime({
+      onProductsChange: () => debounce("products", async () => {
+        const remote = await window.supabaseService.getProducts();
+        if (Array.isArray(remote)) {
+          const delSet = new Set(this.deletedProducts || []);
+          this.catalog = remote.filter(p => p && !delSet.has(p.id));
+          try { localStorage.setItem(STORE_KEYS.CATALOG, JSON.stringify(this.catalog)); } catch (e) {}
+          window.dispatchEvent(new CustomEvent("catalogUpdated", { detail: { catalog: this.catalog } }));
+          window.dispatchEvent(new CustomEvent("productsUpdated", { detail: { catalog: this.catalog, products: this.catalog } }));
+          window.dispatchEvent(new CustomEvent("stockUpdated", { detail: { catalog: this.catalog } }));
+        }
+      }),
+      onCouponsChange: () => debounce("coupons", async () => {
+        const remote = await window.supabaseService.getCoupons();
+        if (Array.isArray(remote)) {
+          const delCodes = new Set((this.deletedCoupons || []).map(d => (d.code || "").toUpperCase()));
+          this.coupons = remote.filter(c => c && c.code && !delCodes.has(c.code.toUpperCase()));
+          try { localStorage.setItem(STORE_KEYS.COUPONS, JSON.stringify(this.coupons)); } catch (e) {}
+          this.validateActiveCoupon();
+          window.dispatchEvent(new CustomEvent("couponsUpdated", { detail: { coupons: this.coupons, deletedCoupons: this.deletedCoupons } }));
+        }
+      }),
+      onOrdersChange: () => debounce("orders", async () => {
+        await this._syncSupabaseOrdersAndFeedbacks();
+      })
+    });
   }
 
   load(key, fallback) {
@@ -949,6 +1102,7 @@ class TextileStore {
       STORE_KEYS.BULK_ORDERS,
       STORE_KEYS.COUPONS,
       STORE_KEYS.DELETED_COUPONS,
+      STORE_KEYS.DELETED_PRODUCTS,
       STORE_KEYS.SETTINGS,
       STORE_KEYS.FEEDBACK,
       STORE_KEYS.SUBSCRIBERS,
@@ -1075,6 +1229,10 @@ class TextileStore {
     product.gallery = (Array.isArray(product.gallery) && product.gallery.length > 0) ? product.gallery : product.images;
 
     // Insert at front so it appears as new arrival on top of home & catalog
+    if (Array.isArray(this.deletedProducts) && this.deletedProducts.includes(product.id)) {
+      this.deletedProducts = this.deletedProducts.filter(pid => pid !== product.id);
+      this.save(STORE_KEYS.DELETED_PRODUCTS, this.deletedProducts);
+    }
     this.catalog.unshift(product);
     this.save(STORE_KEYS.CATALOG, this.catalog);
 
@@ -1146,6 +1304,12 @@ class TextileStore {
 
   deleteProduct(id) {
     this.catalog = this.catalog.filter(p => p.id !== id);
+    if (!Array.isArray(this.deletedProducts)) this.deletedProducts = [];
+    if (id && !this.deletedProducts.includes(id)) {
+      this.deletedProducts.unshift(id);
+      if (this.deletedProducts.length > 100) this.deletedProducts.pop();
+      this.save(STORE_KEYS.DELETED_PRODUCTS, this.deletedProducts);
+    }
     this.save(STORE_KEYS.CATALOG, this.catalog);
 
     if (this.broadcastChannel) {
@@ -1319,6 +1483,7 @@ class TextileStore {
   getDeletedCoupons() {
     if (!this.deletedCoupons || !Array.isArray(this.deletedCoupons)) {
       this.deletedCoupons = this.load(STORE_KEYS.DELETED_COUPONS, []);
+    this.deletedProducts = this.load(STORE_KEYS.DELETED_PRODUCTS, []);
     }
     return this.deletedCoupons;
   }
@@ -1381,6 +1546,9 @@ class TextileStore {
     if (!Array.isArray(this.coupons)) this.coupons = [];
     this.coupons.unshift(newCoupon);
     this.save(STORE_KEYS.COUPONS, this.coupons);
+    if (typeof window !== "undefined" && window.supabaseService && typeof window.supabaseService.upsertCoupon === "function") {
+      try { window.supabaseService.upsertCoupon(newCoupon); } catch (e) {}
+    }
     this.notifyCouponsUpdated();
     return { success: true, message: `🎉 Coupon "${code}" created successfully!`, coupon: newCoupon };
   }
@@ -1434,6 +1602,9 @@ class TextileStore {
     this.coupons[idx] = updated;
 
     this.save(STORE_KEYS.COUPONS, this.coupons);
+    if (typeof window !== "undefined" && window.supabaseService && typeof window.supabaseService.upsertCoupon === "function") {
+      try { window.supabaseService.upsertCoupon(updated); } catch (e) {}
+    }
     this.validateActiveCoupon();
     this.notifyCouponsUpdated({ action: "ALTER", coupon: updated });
     return { success: true, message: `✅ Coupon "${newCode}" updated successfully!`, coupon: updated };
@@ -1456,6 +1627,9 @@ class TextileStore {
 
     this.save(STORE_KEYS.DELETED_COUPONS, this.deletedCoupons);
     this.save(STORE_KEYS.COUPONS, this.coupons);
+    if (typeof window !== "undefined" && window.supabaseService && typeof window.supabaseService.deleteCoupon === "function") {
+      try { window.supabaseService.deleteCoupon(removed.id, removed.code); } catch (e) {}
+    }
 
     // If removed coupon was active in cart, mark as unavailable
     if (this.activeCoupon && this.activeCoupon.code === removed.code) {
@@ -1477,6 +1651,9 @@ class TextileStore {
     coupon.isActive = !coupon.isActive;
     coupon.updatedAt = new Date().toISOString();
     this.save(STORE_KEYS.COUPONS, this.coupons);
+    if (typeof window !== "undefined" && window.supabaseService && typeof window.supabaseService.upsertCoupon === "function") {
+      try { window.supabaseService.upsertCoupon(coupon); } catch (e) {}
+    }
 
     if (!coupon.isActive && this.activeCoupon && this.activeCoupon.code === coupon.code) {
       this.lastUnavailableCoupon = { code: coupon.code, reason: "inactive" };
@@ -1937,6 +2114,9 @@ class TextileStore {
     if (updatedData.totalAmountINR !== undefined) order.totalAmountINR = updatedData.totalAmountINR;
 
     this.save(STORE_KEYS.ORDERS, this.orders);
+    if (typeof window !== "undefined" && window.supabaseService && typeof window.supabaseService.saveOrder === "function") {
+      try { window.supabaseService.saveOrder(order); } catch (e) {}
+    }
     window.dispatchEvent(new CustomEvent("ordersUpdated"));
     return { success: true, order };
   }
@@ -2196,6 +2376,9 @@ class TextileStore {
       }
 
       this.save(STORE_KEYS.CATALOG, this.catalog);
+      if (typeof window !== "undefined" && window.supabaseService && typeof window.supabaseService.seedInitialCatalog === "function") {
+        try { window.supabaseService.seedInitialCatalog(this.catalog); } catch (e) {}
+      }
       window.dispatchEvent(new CustomEvent("catalogUpdated"));
       return { success: true, count: importedCount };
     } catch (err) {
@@ -2257,6 +2440,9 @@ class TextileStore {
     if (!Array.isArray(this.bulkOrders)) this.bulkOrders = [];
     this.bulkOrders.unshift(newOrder);
     this.save(STORE_KEYS.BULK_ORDERS, this.bulkOrders);
+    if (typeof window !== "undefined" && window.supabaseService && typeof window.supabaseService.saveBulkOrder === "function") {
+      try { window.supabaseService.saveBulkOrder(newOrder); } catch (e) {}
+    }
     window.dispatchEvent(new CustomEvent("bulkOrdersUpdated", { detail: newOrder }));
     return newOrder;
   }
@@ -2266,6 +2452,9 @@ class TextileStore {
     if (!order) return false;
     order.orderStatus = newStatus;
     this.save(STORE_KEYS.BULK_ORDERS, this.bulkOrders);
+    if (typeof window !== "undefined" && window.supabaseService && typeof window.supabaseService.updateBulkOrderStatus === "function") {
+      try { window.supabaseService.updateBulkOrderStatus(bulkOrderId, newStatus); } catch (e) {}
+    }
     window.dispatchEvent(new CustomEvent("bulkOrdersUpdated", { detail: order }));
     return true;
   }
