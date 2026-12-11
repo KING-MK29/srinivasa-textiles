@@ -319,6 +319,11 @@ VALUES
 INSERT OR IGNORE INTO users (id, username, email, password_hash, role, full_name)
 VALUES 
     ('usr-admin', 'admin', 'admin@srinivasatextiles.com', '$2b$10$lhouF5ajx3njWvHQIQaBteTDFagw45sBWOtQdua1FEh7J4FZIk1p2', 'admin', 'Master Weaver Admin');
+
+INSERT OR IGNORE INTO reviews (id, product_id, author, location, rating, title, comment, dept, softness_score, verified)
+VALUES
+    ('rev-1', 'ST-KAN-001', 'Meenakshi Sundaram', 'Chennai, TN', 5, 'Exquisite Bridal Korvai Saree', 'The zari luster and pure mulberry silk fall are truly royal. Delivered with authentic Silk Mark certification.', 'Women', 10, TRUE),
+    ('rev-2', 'ST-MEN-001', 'Karthik Narayanan', 'Bengaluru, KA', 5, 'Magnificent Mulberry Silk Set', 'Wore this for our family muhurtham. The comfort and pure silk sheen exceeded all expectations.', 'Men', 9, TRUE);
 """
 
 POSTGRES_MIGRATIONS = [

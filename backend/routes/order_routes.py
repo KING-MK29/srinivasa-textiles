@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import hmac
 import uuid
 from pathlib import Path
 from flask import Blueprint, request, jsonify
@@ -288,12 +289,15 @@ def payment_gateway_webhook():
     Verifies shared webhook secret to prevent spoofed payment confirmations.
     """
     webhook_secret = os.getenv("WEBHOOK_SECRET")
-    provided_secret = request.headers.get("X-Webhook-Secret") or request.headers.get("X-Razorpay-Signature") or request.headers.get("X-Gateway-Secret")
+    provided_secret = (
+        request.headers.get("X-Webhook-Secret")
+        or request.headers.get("X-Razorpay-Signature")
+        or request.headers.get("X-Gateway-Secret")
+    )
 
-    if webhook_secret:
-        if not provided_secret or provided_secret != webhook_secret:
-            logger.warning("⚠️ Unauthorized webhook trigger attempted without valid secret.")
-            return jsonify({"success": False, "error": "Unauthorized: Invalid or missing webhook signature/secret"}), 401
+    if not webhook_secret or not provided_secret or not hmac.compare_digest(str(provided_secret), str(webhook_secret)):
+        logger.warning("⚠️ Unauthorized webhook trigger attempted without valid secret.")
+        return jsonify({"success": False, "error": "Unauthorized: Invalid or missing webhook signature/secret"}), 401
 
     payload = request.get_json() or {}
     order_id = payload.get("order_id") or payload.get("orderId") or payload.get("order_number")
